@@ -170,10 +170,17 @@ class Simulator:
         if deployment:
             def historical_config(side, team):
                 d = deployment[side]
-                pool = list(dict.fromkeys(d["bullpen"]))
+                from ..model.depth import pitcher_value
+                pool = sorted(set(d["bullpen"]), key=lambda pid: (-pitcher_value(lg.players[pid],lg.lg),pid))
                 # Respect game-specific availability, but do not force actual relief order.
                 closer = team.closer if team.closer in pool else None
                 setup = [pid for pid in team.setup if pid in pool]
+                if closer is None:
+                    closer = max(pool, key=lambda pid: lg.players[pid].pitching.get("all",{}).get("SV",0))
+                    if lg.players[closer].pitching.get("all",{}).get("SV",0) < 5:
+                        closer = None
+                if not setup:
+                    setup = [pid for pid in pool if pid != closer][:2]
                 return {"lineup": d["lineup"], "bullpen": pool, "closer": closer, "setup": setup}
             cfg_a = historical_config("away", ta)
             cfg_h = historical_config("home", th)
