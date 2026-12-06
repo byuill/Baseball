@@ -93,3 +93,19 @@ def test_optimizer_validation_gate(monkeypatch):
     report["accepted"]=False
     with pytest.raises(ValueError,match="passed"):
         apply_report(base,report)
+
+
+def test_real_engine_calibration_evaluation():
+    from bbsim.engine.score_calibration import Sample, evaluate, ACTION_KEYS
+    lg=synthetic_league(4,seed=11)
+    a,b=list(lg.teams)[:2]
+    schedule=[{"date":f"2026-04-{i+1:02d}","away":a,"home":b,"park":lg.teams[b].venue_id}
+              for i in range(5)]
+    actions=dict(zip(ACTION_KEYS,[.22,.08,.03,.29,1.5,.14,.7,.2,.65]))
+    sample=Sample(lg,2026,schedule,np.array([[3,4]]*len(schedule)),actions)
+    before=deepcopy(lg.to_dict())
+    first=evaluate([sample],CENTER,2)
+    second=evaluate([sample],CENTER,2)
+    assert first==second and lg.to_dict()==before
+    assert np.isfinite(first["mean"]["loss"])
+    assert set(first["seasons"][0]["rates"])==set(ACTION_KEYS)
