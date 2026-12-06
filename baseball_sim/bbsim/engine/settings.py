@@ -85,7 +85,7 @@ class SimSettings:
     steals: bool = True
     steal_mult: float = 1.07  # calibrated attempt multiplier (2026 retrospective)
     steal_success_logit: float = -0.10  # calibrated adjustment to steal success log-odds
-    advance_aggression: float = 0.92  # discretionary extra-base advancement multiplier
+    advance_aggression: float = 0.80  # discretionary extra-base advancement multiplier
     wild_pitches: bool = True
     starter_pitch_mult: float = 1.0
     starter_hook_runs: int = 6
@@ -165,7 +165,7 @@ SETTING_INFO = {
                    "Multiplier on the playing time credited to translated minor-league stats."),
     "pitcher_k_regression_scale": ("Pitcher K regression multiplier", "Talent", "float", (0, 2, 0.05), "Smaller values retain more observed pitcher strikeout skill."),
     "pitcher_hrfb_weight": ("Pitcher fly-ball HR prior", "Talent", "float", (0, 1, 0.05), "Blend HR/PA prior based on estimated fly-ball frequency; requires batted-ball profile."),
-    "historical_exposure_calibration": ("Exposure-weighted calibration", "Talent", "bool", None, "Use historical PA/BF rather than only optimized depth charts when sufficient real-player records exist."),
+    "historical_exposure_calibration": ("Exposure-weighted calibration", "Talent", "bool", None, "Use scheduled historical starting lineups, fielders and eligible pitcher BF when deployment coverage is at least 95%; otherwise retain depth-chart calibration."),
     "fg_discipline_weight": ("FanGraphs discipline prior weight", "Talent", "float", (0, 1, 0.05),
                              "Opt-in: blend fitted FanGraphs K/BB priors into existing regression targets; requires imported data."),
     "platoon_mode": ("Platoon (L/R) handling", "Platoon", "choice", ("observed", "league", "none"),
