@@ -172,12 +172,29 @@ class MatchupModel:
             pen = list(dict.fromkeys(p for p in ([t.closer] if t.closer else []) + list(t.bullpen)
                                      if p in lg.players and p not in t.rotation))
             staff += [(p, 0.4 / max(len(pen), 1)) for p in pen]
+        share_lhp = R.share_lhp
+        if s.historical_exposure_calibration:
+            eligible = {pid for t in lg.teams.values() for pid in list(t.roster)+list(t.reserves)}
+            if s.historical_deployment:
+                for g in lg.schedule:
+                    for d in g.get("deployment", {}).values():
+                        eligible.update(pid for pid,_ in d["lineup"])
+                        eligible.update(d["bullpen"])
+                        eligible.add(d["starter"])
+            real = [lg.players[pid] for pid in sorted(eligible)
+                    if pid in lg.players and not lg.players[pid].synthetic]
+            hist_b = {p.id:p.pa for p in real if p.pa>0}
+            hist_p = [(p.id,p.bf) for p in real if p.bf>0]
+            if len(hist_b)>=30 and len(hist_p)>=20 and sum(hist_b.values())>=10000 and sum(w for _,w in hist_p)>=10000:
+                slot_w, staff = hist_b, hist_p
+                batters = list(slot_w)
+                share_lhp = sum(w for pid,w in staff if R.pit(pid).throws=="L")/sum(w for _,w in staff)
         if len(batters) < 9 or not staff:
             return
         groups = []
         tot_bab = 0.0
         wsum = 0.0
-        for ph, share in (("L", R.share_lhp), ("R", 1 - R.share_lhp)):
+        for ph, share in (("L", share_lhp), ("R", 1 - share_lhp)):
             pits = [(R.pit(p), w) for p, w in staff if R.pit(p).throws == ph]
             if not pits:
                 continue
