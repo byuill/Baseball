@@ -47,6 +47,8 @@ class SimSettings:
     use_minors: bool = True                # include translated minor-league stats (MLEs)
     mle_weight: float = 1.0                # multiplier on the (already level-discounted) MLE playing time
 
+    fg_discipline_weight: float = 0.0  # opt-in empirical K/BB shrinkage targets
+
     # ---- platoon ----------------------------------------------------------------
     platoon_mode: str = "observed"         # none | league | observed (regressed)
     platoon_reg_pa: float = 600.0          # PA of regression for individual split skill
@@ -155,6 +157,8 @@ SETTING_INFO = {
                    "level-adjusted, down-weighted) to each player's record."),
     "mle_weight": ("  minor-league weight", "Talent", "float", (0, 2, 0.1),
                    "Multiplier on the playing time credited to translated minor-league stats."),
+    "fg_discipline_weight": ("FanGraphs discipline prior weight", "Talent", "float", (0, 1, 0.05),
+                             "Opt-in: blend fitted FanGraphs K/BB priors into existing regression targets; requires imported data."),
     "platoon_mode": ("Platoon (L/R) handling", "Platoon", "choice", ("observed", "league", "none"),
                      "observed = player's own regressed splits; league = league-average platoon effect."),
     "platoon_reg_pa": ("Split regression PA", "Platoon", "float", (0, 3000, 50), ""),
