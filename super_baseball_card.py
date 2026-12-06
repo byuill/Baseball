@@ -1,10 +1,11 @@
-import pybaseball
+"""Standalone card utility. Requires pandas and optional pybaseball for live data."""
 import pandas as pd
 import sys
-import warnings
 
-# Suppress warnings
-warnings.filterwarnings("ignore")
+try:
+    import pybaseball
+except ImportError:
+    pybaseball = None
 
 # Setup pandas display options
 pd.set_option('display.max_columns', None)
@@ -17,6 +18,10 @@ def lookup_player(name_input):
     Look up a player by name.
     Returns the player info row from playerid_lookup.
     """
+    if pybaseball is None:
+        raise RuntimeError('Install pybaseball to retrieve live statistics')
+    if not name_input.strip():
+        return None
     print(f"Looking up '{name_input}'...")
 
     parts = name_input.split()
@@ -27,7 +32,7 @@ def lookup_player(name_input):
         # Let's try last name first.
         try:
             data = pybaseball.playerid_lookup(parts[0])
-        except:
+        except Exception:
              # If it fails, maybe try assuming it's a known single name (unlikely in MLB)
              return None
     else:
@@ -142,7 +147,8 @@ def calculate_batting_career(df):
     # Averages
     if totals['AB'] > 0:
         totals['AVG'] = totals['H'] / totals['AB']
-        totals['SLG'] = (totals['1B'] + 2*totals['2B'] + 3*totals['3B'] + 4*totals['HR']) / totals['AB']
+        singles = totals['1B'] if '1B' in df.columns else totals['H'] - totals['2B'] - totals['3B'] - totals['HR']
+        totals['SLG'] = (singles + 2*totals['2B'] + 3*totals['3B'] + 4*totals['HR']) / totals['AB']
     else:
         totals['AVG'] = 0.0
         totals['SLG'] = 0.0
@@ -152,7 +158,8 @@ def calculate_batting_career(df):
         # We need HBP and SF from df
         hbp = df['HBP'].sum() if 'HBP' in df.columns else 0
         sf = df['SF'].sum() if 'SF' in df.columns else 0
-        totals['OBP'] = (totals['H'] + totals['BB'] + hbp) / (totals['AB'] + totals['BB'] + hbp + sf)
+        denominator = totals['AB'] + totals['BB'] + hbp + sf
+        totals['OBP'] = (totals['H'] + totals['BB'] + hbp) / denominator if denominator else 0.0
     else:
         totals['OBP'] = 0.0
 
