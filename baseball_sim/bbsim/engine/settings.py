@@ -96,6 +96,9 @@ class SimSettings:
     rest_day_prob: float = 0.04            # chance a regular sits on a given day (season sims)
     platoon_lineups: bool = True           # use the vs-LHP lineup against left-handed starters
     historical_deployment: bool = True  # use explicit per-game historical deployment if provided
+    quota_playing_time: bool = False  # experimental exposure-budget allocation
+    scenario_transactions: bool = False  # apply explicit dated roster scenarios
+    contextual_actions: bool = False  # opt-in fitted conditional probability models
     projected_playing_time: bool = False  # soft starting-lineup quotas from projections
     stochastic_availability: bool = False  # simulated injury absences and reserve replacements
     injury_daily_prob: float = 0.0025  # scenario assumption per healthy player/game day
@@ -211,6 +214,9 @@ SETTING_INFO = {
     "steal_mult": ("Steal attempt multiplier", "Rules & manager", "float", (0, 3, 0.01), ""),
     "steal_success_logit": ("Steal success log-odds adjustment", "Rules & manager", "float", (-1, 1, 0.01), "Zero is neutral; negative values reduce success odds."),
     "advance_aggression": ("Extra-base advancement multiplier", "Rules & manager", "float", (0, 2, 0.01), "Scales discretionary attempts on singles and doubles."),
+    "quota_playing_time": ("Quota-based lineup allocation", "Rules & manager", "bool", None, "Experimental: allocate nine starting slots using projected exposure deficits."),
+    "scenario_transactions": ("Dated roster scenarios", "Rules & manager", "bool", None, "Apply explicit scenario moves stored in the league; not future forecasts."),
+    "contextual_actions": ("Conditional action model", "Score calibration", "bool", None, "Use validated action-specific logistic corrections in the league."),
     "projected_playing_time": ("Projected playing time", "Rules & manager", "bool", None, "Allocate lineup starts from projected games and position-capable backups."),
     "stochastic_availability": ("Stochastic injury availability", "Rules & manager", "bool", None, "Simulate multi-game absences with same-club reserve replacements."),
     "injury_daily_prob": ("Injury probability per game day", "Rules & manager", "float", (0, .02, .0005), "Scenario assumption, not a validated medical estimate."),
