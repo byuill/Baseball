@@ -96,6 +96,10 @@ class SimSettings:
     rest_day_prob: float = 0.04            # chance a regular sits on a given day (season sims)
     platoon_lineups: bool = True           # use the vs-LHP lineup against left-handed starters
     historical_deployment: bool = True  # use explicit per-game historical deployment if provided
+    projected_playing_time: bool = False  # soft starting-lineup quotas from projections
+    stochastic_availability: bool = False  # simulated injury absences and reserve replacements
+    injury_daily_prob: float = 0.0025  # scenario assumption per healthy player/game day
+    injury_mean_days: float = 16.0
 
     # ---- logging ------------------------------------------------------------------------
     log_pbp: bool = False
@@ -197,6 +201,10 @@ SETTING_INFO = {
     "steal_mult": ("Steal attempt multiplier", "Rules & manager", "float", (0, 3, 0.01), ""),
     "steal_success_logit": ("Steal success log-odds adjustment", "Rules & manager", "float", (-1, 1, 0.01), "Zero is neutral; negative values reduce success odds."),
     "advance_aggression": ("Extra-base advancement multiplier", "Rules & manager", "float", (0, 2, 0.01), "Scales discretionary attempts on singles and doubles."),
+    "projected_playing_time": ("Projected playing time", "Rules & manager", "bool", None, "Allocate lineup starts from projected games and position-capable backups."),
+    "stochastic_availability": ("Stochastic injury availability", "Rules & manager", "bool", None, "Simulate multi-game absences with same-club reserve replacements."),
+    "injury_daily_prob": ("Injury probability per game day", "Rules & manager", "float", (0, .02, .0005), "Scenario assumption, not a validated medical estimate."),
+    "injury_mean_days": ("Mean injury duration (days)", "Rules & manager", "float", (3, 60, 1), "Scenario assumption; durations capped at 90 days."),
     "historical_deployment": ("Historical game deployment", "Rules & manager", "bool", None, "Use imported actual starting lineups and game-specific staff; retrospective only."),
     "wild_pitches": ("Wild pitches / passed balls", "Rules & manager", "bool", None, ""),
     "starter_pitch_mult": ("Starter pitch-limit multiplier", "Rules & manager", "float", (0.5, 1.5, 0.05), ""),
