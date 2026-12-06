@@ -356,6 +356,13 @@ class Ratings:
             bab = babip
             if s.platoon_mode in ("league", "observed"):
                 bab = babip * self.lg_babip[(bh, r.throws)] / max(self.lg_ph_babip[r.throws], 1e-6)
+                if s.platoon_mode == "observed" and ns > 0:
+                    sb = split.get("AB", 0) - split.get("K", 0) - split.get("HR", 0) + split.get("SF", 0)
+                    sh = split.get("H", 0) - split.get("HR", 0)
+                    if sb > 0 and 0 <= sh <= sb:
+                        # Pitcher BABIP is particularly noisy; use stronger regression.
+                        k = max(s.platoon_reg_pa, REG_PIT["BABIP"] * s.regression_scale) * 0.7
+                        bab = (sh / adj.get("BABIP", 1.0) + k * bab) / (sb + k)
             tot = sum(vec)
             if tot > 0.8:
                 vec = [v * 0.8 / tot for v in vec]
