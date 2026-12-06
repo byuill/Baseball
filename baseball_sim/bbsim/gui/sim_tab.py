@@ -111,6 +111,9 @@ class SimTab(QWidget):
         f.addRow("Home team", self._pair(self.g_home, QLabel("starter"), self.g_home_sp))
         f.addRow("Ballpark", self.g_park)
         f.addRow("Play this game N times", self.g_reps)
+        self.g_watch = QCheckBox("Watch it in the Pixel Park retro viewer when it finishes (N = 1)")
+        self.g_watch.setChecked(True)
+        f.addRow("", self.g_watch)
         f.addRow(QLabel("N = 1 shows a full box score and play-by-play; N > 1 gives win probabilities "
                         "and run distributions for the matchup."))
         return w
@@ -380,3 +383,5 @@ class SimTab(QWidget):
         if res.out_dir:
             self.log.appendPlainText(f"Logged to {res.out_dir}")
         self.app.results_ready.emit(res)
+        if res.game and res.config.mode == "game" and res.config.replicates <= 1 and self.g_watch.isChecked():
+            self.app.watch_game.emit(res.game)

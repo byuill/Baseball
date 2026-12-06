@@ -112,5 +112,12 @@ def test_results_views(win, mode):
         rt.draw_chart()
     if mode == "game":
         assert "W:" in rt.box.toPlainText() or "Tie" in rt.box.toPlainText()
+        assert rt.b_watch.isEnabled()
+        w = rt.watch()
+        assert w is not None and w.viewer.playing
+        w.viewer.advance(400)
+        w.close()
+    else:
+        assert not rt.b_watch.isEnabled()
     if mode == "suite":
         assert rt.suite.table.df()["Games"].iloc[0] == 10

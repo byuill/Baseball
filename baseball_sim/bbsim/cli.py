@@ -55,6 +55,17 @@ def _league(path):
     raise SystemExit(f"league file not found: {path} (also looked in {paths.leagues_dir()})")
 
 
+def _watch(game: dict, lg) -> int:
+    from PySide6.QtWidgets import QApplication
+    from .gui.retro_viewer import open_viewer
+    app = QApplication.instance() or QApplication(sys.argv)
+    w = open_viewer(game, lg)
+    if w is None:
+        print("This game has no event log (re-run it as a single game).")
+        return 1
+    return app.exec()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="bbsim", description="Plate-appearance level MLB simulator")
     sub = ap.add_subparsers(dest="cmd")
@@ -111,6 +122,10 @@ def main(argv=None):
     p.add_argument("--home", required=True)
     p.add_argument("--park", type=int, default=None)
     p.add_argument("--reps", type=int, default=1)
+    p.add_argument("--watch", action="store_true", help="replay the game in the Pixel Park retro viewer")
+    p = sub.add_parser("replay", help="watch a saved single game (game.json in its output folder)")
+    p.add_argument("file")
+    p.add_argument("--league", required=True)
     p = sub.add_parser("suite", help="simulate a user-defined suite of games (JSON list of items)")
     sim_args(p)
     p.add_argument("--suite", required=True)
@@ -161,6 +176,8 @@ def main(argv=None):
         build_all_depth(lg, only_auto=True)
         print("saved", lg.save(args.out or src))
         return 0
+    if args.cmd == "replay":
+        return _watch(json.loads(Path(args.file).read_text()), _league(args.league))
     if args.cmd == "synthetic":
         from .data.synthetic import synthetic_league
         lg = synthetic_league(args.teams, args.seed)
@@ -198,6 +215,8 @@ def main(argv=None):
                      indent=1))
     if res.out_dir:
         print("outputs:", res.out_dir)
+    if args.cmd == "game" and getattr(args, "watch", False) and res.game is not None:
+        return _watch(res.game, lg)
     return 0
 
 

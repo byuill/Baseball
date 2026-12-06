@@ -13,7 +13,7 @@ from PySide6.QtGui import QFont
 
 from ..engine.results import (batting_table, format_box, games_table, league_summary, pitching_table, suite_table,
                               team_table)
-from .common import AppState, DataTable
+from .common import AppState, DataTable, info_box
 from .plots import Canvas, draw_spray
 
 
@@ -75,7 +75,13 @@ class ResultsTab(QWidget):
         self.header.setWordWrap(True)
         b_open = QPushButton("Open output folder")
         b_open.clicked.connect(self.open_folder)
+        self.b_watch = QPushButton("Watch game in Pixel Park (retro)")
+        self.b_watch.setToolTip("Animated 1980s-style replay of the single game (keys: space, arrows)")
+        self.b_watch.setEnabled(False)
+        self.b_watch.clicked.connect(lambda: self.watch())
+        self._viewers = []
         top.addWidget(self.header, 1)
+        top.addWidget(self.b_watch)
         top.addWidget(b_open)
         self.tabs = QTabWidget()
         # summary
@@ -129,6 +135,7 @@ class ResultsTab(QWidget):
         v.addLayout(top)
         v.addWidget(self.tabs, 1)
         app.results_ready.connect(self.show_results)
+        app.watch_game.connect(self.watch)
 
     # ------------------------------------------------------------------
     def show_results(self, res):
@@ -173,6 +180,7 @@ class ResultsTab(QWidget):
         self.summary.setPlainText("\n".join(lines))
         # box score
         single = cfg.mode == "game" and cfg.replicates <= 1
+        self.b_watch.setEnabled(bool(res.game and res.game.get("events")))
         if res.game:
             self.box.setPlainText(("" if single else "Last game played:\n\n") + format_box(res.game, lg))
             self.pbp.setPlainText("\n".join(res.game.get("pbp") or ["(play-by-play not logged)"]))
@@ -196,6 +204,19 @@ class ResultsTab(QWidget):
         self.chart_team.blockSignals(False)
         self.tabs.setCurrentIndex(6 if single else (2 if not st.empty else 0))
         self.draw_chart()
+
+    def watch(self, game=None):
+        """Open a single game (default: the one just simulated) in the retro viewer window."""
+        if not isinstance(game, dict):
+            game = self.res.game if self.res is not None else None
+        if not game or not game.get("events"):
+            info_box(self, "Pixel Park", "The retro viewer replays single games: run a single game with N = 1 "
+                                         "on the Simulate tab, then press this button.")
+            return None
+        from .retro_viewer import open_viewer
+        w = open_viewer(game, self.app.league, self, autoplay=True)
+        self._viewers = [x for x in self._viewers if x.isVisible()] + [w]
+        return w
 
     def draw_chart(self):
         res = self.res

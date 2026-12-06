@@ -23,6 +23,7 @@ class AppState(QObject):
     roster_changed = Signal()      # trades, synthetic players, depth chart edits
     settings_changed = Signal()
     results_ready = Signal(object)
+    watch_game = Signal(object)    # open a single game in the Pixel Park retro viewer
 
     def __init__(self):
         super().__init__()

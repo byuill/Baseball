@@ -25,8 +25,9 @@ OUT_VERB = ("grounds out", "lines out", "flies out", "pops out")
 HIT_VERB = {1: "singles", 2: "doubles", 3: "triples", 4: "homers"}
 ADV = 1.5  # ft/s of sprint speed per unit of runner speed factor
 ERR_SCALE = 2.3  # errors per chance -> errors per fielded out
-STEAL_PA = 1.0
-TTO_MIX = (0.38, 0.37, 0.25)  # share of a starter's batters faced 1st/2nd/3rd+ time through  # attempts per time on base -> per plate appearance
+STEAL_PA = 1.0   # attempts per time on base -> per plate appearance
+TTO_MIX = (0.38, 0.37, 0.25)  # share of a starter's batters faced 1st/2nd/3rd+ time through
+RUNNERS_ON_SHARE = 0.47  # share of plate appearances that start with a runner on base (measured in sim)
 
 
 def new_bat_line():
@@ -91,7 +92,8 @@ class TeamGame:
 
 class Game:
     def __init__(self, model: MatchupModel, park, away: TeamGame, home: TeamGame, rng: random.Random,
-                 game_id: str = "", date: str = "", log_pbp: bool = False, log_bb: bool = False):
+                 game_id: str = "", date: str = "", log_pbp: bool = False, log_bb: bool = False,
+                 log_events: bool = False):
         self.M = model
         self.R = model.R
         self.s = model.s
@@ -100,9 +102,18 @@ class Game:
         self.rng = rng
         self.rnd = rng.random
         self.game_id, self.date = game_id, date
-        self.log_pbp, self.log_bb = log_pbp, log_bb
+        self.log_events = log_events
+        self.log_pbp, self.log_bb = log_pbp or log_events, log_bb
         self.pbp = []
         self.bb_log = []
+        # structured event log (used by the retro game viewer)
+        self.events = []
+        self._ev = None
+        self._notes = []
+        self._scored = []
+        # earned-run reconstruction: outs at the start of the current play + errors that should have been outs
+        self.pa_outs = 0
+        self.roe_half = 0
         self.go_ahead = None
         self.inning = 1
         self.top = True
@@ -135,6 +146,40 @@ class Game:
         if self.log_pbp:
             half = "Top" if self.top else "Bot"
             self.pbp.append(f"{half} {self.inning}: {txt}")
+            if self._ev is not None:
+                self._notes.append(txt)
+
+    # ------------------------------------------------------------------ structured events
+    def snap(self, outs: int, bases) -> dict:
+        return {"outs": outs, "bases": [b[0] if b else None for b in bases],
+                "score": [self.away.runs, self.home.runs]}
+
+    def begin_ev(self, kind: str, outs: int, bases, **kw):
+        if self.log_events:
+            self._notes, self._scored = [], []
+            self._ev = {"type": kind, "inning": self.inning, "top": self.top, "before": self.snap(outs, bases), **kw}
+
+    def tag(self, **kw):
+        if self._ev is not None:
+            self._ev.update(kw)
+
+    def end_ev(self, outs: int, bases, keep: bool = True):
+        e, self._ev = self._ev, None
+        if e is not None and keep:
+            e["after"] = self.snap(outs, bases)
+            e["scored"] = list(self._scored)
+            e["text"] = list(self._notes)
+            self.events.append(e)
+
+    def emit(self, kind: str, outs: int = 0, bases=(None, None, None), **kw):
+        """An instantaneous event (inning start, pitching change, game end)."""
+        if self.log_events:
+            s = self.snap(outs, bases)
+            self.events.append({"type": kind, "inning": self.inning, "top": self.top, "before": s, "after": s,
+                                "scored": [], "text": [], **kw})
+
+    def walkoff_over(self) -> bool:
+        return not self.top and self.inning >= 9 and self.home.runs > self.away.runs
 
     def speed_f(self, pid) -> float:
         if not self.s.speed_effects:
@@ -142,9 +187,24 @@ class Game:
         return (self.R.bat(pid).speed - self.lg_speed) / ADV
 
     # ------------------------------------------------------------------ scoring
-    def score(self, bat: TeamGame, fld: TeamGame, runners: list, batter: Optional[int], rbi: bool = True):
+    def score(self, bat: TeamGame, fld: TeamGame, runners: list, batter: Optional[int], rbi: bool = True,
+              hr: bool = False, unearned: bool = False) -> list:
+        """Credit runs. Returns the runners actually credited.
+
+        Walk-off rule (MLB 9.06(f)): once the home team takes the lead in its last at-bat, only a home run lets
+        further runners score. Earned runs: a run is unearned if the runner reached on an error/ghost-runner
+        rule, if it scores on a passed ball, or if the inning would already have ended without the errors.
+        """
+        done = []
         for rn in runners:
+            if not hr and self.walkoff_over():
+                break
             pid, resp, earned = rn
+            if unearned or self.pa_outs + self.roe_half >= 3:
+                earned = False
+            done.append(rn)
+            if self._ev is not None:
+                self._scored.append(pid)
             d0 = self.home.runs - self.away.runs
             bat.runs += 1
             bat.line[-1] += 1
@@ -169,6 +229,7 @@ class Game:
                 if e and e["save_sit"] and not e["bs"]:
                     e["bs"] = True
                     fld.pit_lines[fld.pitcher]["BS"] += 1
+        return done
 
     # ------------------------------------------------------------------ manager
     def lead_of(self, tm: TeamGame) -> int:
@@ -204,6 +265,7 @@ class Game:
             return False
         runners_on = sum(1 for b in bases if b)
         self.note(f"Pitching change: {self.name(pid)} replaces {self.name(tm.pitcher)}")
+        self.emit("pitching", self.pa_outs, bases, team=tm.abbr, pitcher=pid, replaces=tm.pitcher, role=role)
         tm.bring_in(pid, role, lead, runners_on, self.inning)
         return True
 
@@ -220,10 +282,13 @@ class Game:
         cur = tm.pitcher
         changed = False
         if cur != tm.starter:
-            multi = tm.role in ("LR", "MOP") and tm.outing_np < self.reliever_limit(tm) - 12 and tm.outing_outs < 9
+            multi = tm.role in ("LR", "MOP") and tm.outing_np < self.reliever_limit(tm) - 12 and \
+                tm.outing_outs < (6 if tm.role == "LR" else 4)
             if tm.role == "CL" and self.inning >= 9 and tm.outing_outs < 3:
                 multi = True
-            if tm.outing_outs >= 3 and not multi:
+            # one-inning relievers: also replaced when they finished an earlier inning they entered mid-way
+            carried = tm.entry[cur]["inning"] < self.inning and tm.outing_np >= 10 and self.rnd() < 0.65
+            if (tm.outing_outs >= 3 or carried) and not multi:
                 changed = self.change_pitcher(tm, (None, None, None))
         else:
             np_ = tm.pit_lines[cur]["NP"]
@@ -232,6 +297,8 @@ class Game:
         if not changed and self.s.use_closer and self.inning >= 9 and 0 < lead <= 3 and tm.closer is not None \
                 and tm.pitcher != tm.closer and tm.closer not in tm.used:
             self.note(f"Closer {self.name(tm.closer)} enters")
+            self.emit("pitching", 0, (None, None, None), team=tm.abbr, pitcher=tm.closer, replaces=tm.pitcher,
+                      role="CL")
             tm.bring_in(tm.closer, "CL", lead, 0, self.inning)
         elif not changed and tm.pitcher == tm.starter and self.inning >= 7 and 0 < lead <= 3 \
                 and tm.pit_lines[tm.pitcher]["NP"] > 0.85 * tm.limit:
@@ -242,12 +309,14 @@ class Game:
         if cur == tm.starter:
             s = self.s
             np_ = tm.pit_lines[cur]["NP"]
+            # a starter who is cruising (<= 1 run, well under his limit) may face the order a 4th time
+            cruising = tm.outing_runs <= 1 and np_ < tm.limit - 15
             if np_ >= tm.limit or tm.outing_runs >= s.starter_hook_runs or \
-                    (s.max_times_through and tm.starter_bf >= 9 * s.max_times_through):
+                    (s.max_times_through and tm.starter_bf >= 9 * s.max_times_through and not cruising):
                 self.change_pitcher(tm, bases)
         else:
             lim = self.reliever_limit(tm)
-            run_lim = 6 if tm.role == "MOP" else 3
+            run_lim = 5 if tm.role in ("MOP", "LR") else 2
             if tm.outing_np >= lim or tm.outing_runs >= run_lim:
                 self.change_pitcher(tm, bases)
 
@@ -270,44 +339,63 @@ class Game:
                 self.tied = True
                 break
             inning += 1
+        self.emit("final", 0, (None, None, None))
         return self.result()
 
     def half(self, bat: TeamGame, fld: TeamGame):
         s = self.s
         rnd = self.rnd
         bat.line.append(0)
-        self.pre_half_manager(fld)
         outs = 0
+        self.pa_outs = self.roe_half = 0
+        self.pre_half_manager(fld)
         bases = [None, None, None]
+        self.emit("half", 0, bases, bat=bat.abbr, fld=fld.abbr, pitcher=fld.pitcher,
+                  defense={pos: pid for pos, pid in fld.def_at.items()})
         if self.inning >= 10 and s.extra_inning_runner:
-            ghost = bat.order[(bat.idx - 1) % 9]
+            ghost = bat.order[(bat.idx - 1) % len(bat.order)]
+            self.begin_ev("ghost", 0, bases, runner=ghost)
             bases[1] = (ghost, fld.pitcher, False)
             self.note(f"{self.name(ghost)} placed on 2nd")
+            self.end_ev(0, bases)
         catcher = fld.def_at.get("C")
         c_adj, pb_rate = self.R.catcher(catcher) if catcher is not None else (0.0, 0.001)
         while outs < 3:
-            if not self.top and self.inning >= 9 and self.home.runs > self.away.runs:
+            if self.walkoff_over():
                 break
+            self.pa_outs = outs
             if outs > 0 or bases != [None, None, None]:
                 self.mid_manager(fld, bases)
             # ---- pre-PA events
             if bases[0] or bases[1] or bases[2]:
                 if s.wild_pitches:
-                    p_wp = self.R.pit(fld.pitcher).wp + pb_rate
-                    if rnd() < p_wp:
-                        fld.pit_lines[fld.pitcher]["WP"] += 1
+                    # ratings are per batter faced; these events can only happen with runners on
+                    p_wp = self.R.pit(fld.pitcher).wp / RUNNERS_ON_SHARE
+                    p_pb = pb_rate / RUNNERS_ON_SHARE
+                    r = rnd()
+                    if r < p_wp + p_pb:
+                        passed = r >= p_wp
+                        self.begin_ev("pb" if passed else "wp", outs, bases)
+                        if not passed:
+                            fld.pit_lines[fld.pitcher]["WP"] += 1
                         scored = [bases[2]] if bases[2] else []
                         bases = [None, bases[0], bases[1]]
-                        self.note("Wild pitch, runners advance")
-                        self.score(bat, fld, scored, None, rbi=False)
-                        if not self.top and self.inning >= 9 and self.home.runs > self.away.runs:
+                        self.note("Passed ball, runners advance" if passed else "Wild pitch, runners advance")
+                        self.score(bat, fld, scored, None, rbi=False, unearned=passed)
+                        self.end_ev(outs, bases)
+                        if self.walkoff_over():
                             break
                 if s.steals:
+                    before = (list(bases), outs)
+                    self.begin_ev("steal", outs, bases)
                     outs = self.steal(bat, fld, bases, outs, c_adj)
+                    self.end_ev(outs, bases, keep=(list(bases), outs) != before)
                     if outs >= 3:
                         break
             batter = bat.order[bat.idx]
+            self.begin_ev("pa", outs, bases, batter=batter, pitcher=fld.pitcher, slot=bat.idx)
             outs = self.plate_appearance(bat, fld, batter, bases, outs)
+            self.end_ev(outs, bases)
             bat.idx = (bat.idx + 1) % len(bat.order)
         bat.lob = getattr(bat, "lob", 0) + sum(1 for b in bases if b)
 
@@ -381,6 +469,7 @@ class Game:
         fld.outing_np += np_
         pl["BF"] += 1
         bl["PA"] += 1
+        self.tag(np=np_, res=("K", "BB", "HBP", "HR", "BIP")[ev])
         bname = self.name(batter) if self.log_pbp else ""
         if ev == 0:  # strikeout
             bl["AB"] += 1
@@ -412,14 +501,15 @@ class Game:
             bat.hits += 1
             scored = [x for x in bases if x] + [(batter, pid, True)]
             bases[0] = bases[1] = bases[2] = None
-            if self.log_bb or self.log_pbp:
-                t_ = FB if rnd() < 0.78 else LD
-                d_ = 0 if rnd() < 0.62 else (1 if rnd() < 0.7 else 2)
-                phi = self.angle(d_, b, p)
-                of = "LF" if phi < -15 else ("CF" if phi <= 15 else "RF")
-                self.note(f"{bname} homers to {of}" + (f" ({len(scored)} run{'s' if len(scored) > 1 else ''})"))
-                self.log_ball(batter, pid, t_, d_, phi, True, of, "HR")
-            self.score(bat, fld, scored, batter)
+            # always drawn (not only when logging) so a game is identical with or without logs
+            t_ = FB if rnd() < 0.78 else LD
+            d_ = 0 if rnd() < 0.62 else (1 if rnd() < 0.7 else 2)
+            phi = self.angle(d_, b, p)
+            of = self.locate_of(phi)
+            self.tag(bb=TYPE_NAME[t_], phi=round(phi, 1), hard=True, pos=of, fielder=fld.def_at.get(of))
+            self.note(f"{bname} homers to {of}" + (f" ({len(scored)} run{'s' if len(scored) > 1 else ''})"))
+            self.log_ball(batter, pid, t_, d_, phi, True, of, "HR")
+            self.score(bat, fld, scored, batter, hr=True)
             return outs
         return self.ball_in_play(bat, fld, batter, b, p, mu, bases, outs, bl, pl)
 
@@ -476,6 +566,7 @@ class Game:
         srd, err, arm = self.R.fld(fid, pos) if fid is not None else (0.0, 0.015, 0.0)
         ph = self.M.hit_prob(mu, t, d, int(hard), self.turf, srd)
         bname = self.name(batter) if self.log_pbp else ""
+        self.tag(bb=TYPE_NAME[t], phi=round(phi, 1), hard=bool(hard), pos=pos, fielder=fid)
         if rnd() < ph:
             # ---------------- base hit
             infield_hit = t == GB and not hard and rnd() < 0.30
@@ -489,23 +580,44 @@ class Game:
                 p3 = min(x3 * XB_DIR[d][1] * mu.m3, 0.5)
                 r = rnd()
                 nb = 3 if r < p3 else (2 if r < p3 + p2 else 1)
+            arm_of = self.R.fld(fld.def_at.get(of), of)[2] if (s.arm_effects and of in ("LF", "CF", "RF")) else 0.0
+            br = (batter, fld.pitcher, True)
+            before = list(bases)
+            scored, extra_outs = self.advance_on_hit(nb, bases, br, outs, of, arm_of, infield_hit, bat, fld)
+            credited = self.score(bat, fld, scored, batter)
+            if self.walkoff_over():
+                # the game ends when the winning run scores: no later outs, and the batter is credited only
+                # with as many bases as the winning runner advanced (MLB rule 9.06(f))
+                extra_outs = 0
+                if nb > 1 and credited:
+                    idx = next((i for i, x in enumerate(before) if x is credited[-1]), None)
+                    if idx is not None and 3 - idx < nb:
+                        nb = 3 - idx
+                        for i in range(3):
+                            if bases[i] is br:
+                                bases[i] = None
+                        bases[nb - 1] = br
+            else:
+                extra_outs = min(extra_outs, 3 - outs)
+            if extra_outs:
+                outs += extra_outs
+                pl["OUTS"] += extra_outs
+                fld.outing_outs += extra_outs
             bl["AB"] += 1
             bl["H"] += 1
             bl[("1B", "2B", "3B")[nb - 1]] += 1
             pl["H"] += 1
             bat.hits += 1
+            self.tag(res=("1B", "2B", "3B")[nb - 1], pos=of, fielder=fld.def_at.get(of), infield_hit=infield_hit)
             self.log_ball(batter, fld.pitcher, t, d, phi, hard, of, ("1B", "2B", "3B")[nb - 1])
             self.note(f"{bname} {HIT_VERB[nb]} to {of} ({TYPE_NAME[t]}{', hard' if hard else ''})"
                       + (" - infield hit" if infield_hit else ""))
-            arm_of = self.R.fld(fld.def_at.get(of), of)[2] if (s.arm_effects and of in ("LF", "CF", "RF")) else 0.0
-            scored, extra_outs = self.advance_on_hit(nb, bases, (batter, fld.pitcher, True), outs, of, arm_of,
-                                                     infield_hit, bat, fld)
-            outs += extra_outs
-            self.score(bat, fld, scored, batter)
             return outs
         # ---------------- fielded: error or out
         if s.errors and rnd() < err * ERR_SCALE * s.error_mult * (1.0 if t == GB else 0.5):
             fld.errors += 1
+            self.roe_half += 1
+            self.tag(res="E")
             if fid is not None:
                 fld.fld_errors[fid] = fld.fld_errors.get(fid, 0) + 1
             bl["AB"] += 1
@@ -523,6 +635,7 @@ class Game:
             return outs
         # ---------------- out
         self.log_ball(batter, fld.pitcher, t, d, phi, hard, pos, "out")
+        self.tag(res="OUT")
         if t == GB:
             return self.ground_out(bat, fld, batter, bases, outs, pos, phi, hard, bl, pl, bname)
         outs += 1
@@ -533,7 +646,7 @@ class Game:
             # tag-ups
             arm_f = self.R.fld(fid, pos)[2] if s.arm_effects else 0.0
             if bases[2]:
-                base_p = (0.96 if hard else 0.82) if t == FB else 0.45
+                base_p = (0.97 if hard else 0.90) if t == FB else 0.60
                 p_go = base_p + 0.08 * self.speed_f(bases[2][0]) - 0.06 * arm_f
                 if rnd() < p_go:
                     runner = bases[2]
@@ -546,6 +659,7 @@ class Game:
                         bl["AB"] += 1
                         return outs
                     bl["SF"] += 1
+                    self.tag(res="SF")
                     self.note(f"{bname} hits a sacrifice fly to {pos}")
                     self.score(bat, fld, [runner], batter)
                     if bases[1] and not bases[2] and t == FB and rnd() < {"RF": 0.45, "CF": 0.35}.get(pos, 0.15):
@@ -564,6 +678,7 @@ class Game:
             pl["OUTS"] += 1
             fld.outing_outs += 1
             verb = "lines into a double play"
+            self.tag(res="DP")
         bl["AB"] += 1
         self.note(f"{bname} {verb} to {pos}")
         return outs
@@ -587,6 +702,7 @@ class Game:
                 bl["GIDP"] += 1
                 bases[0] = None
                 out(2)
+                self.tag(res="DP")
                 self.note(f"{bname} grounds into a double play ({pos})")
                 if outs < 3:
                     scored = []
@@ -599,6 +715,7 @@ class Game:
                 return outs
             if rnd() < 0.40:  # fielder's choice: lead forced runner out
                 out(1)
+                self.tag(res="FC")
                 if bases[1] and bases[2] and bases[0]:
                     forced_out = bases[2]
                     scored = []
@@ -679,7 +796,7 @@ class Game:
                 scored.append(r2)
             new3 = None
             if r1:
-                p = 0.40 + (0.20 if two_out else 0.0) + 0.08 * self.speed_f(r1[0]) - 0.05 * arm
+                p = 0.35 + (0.22 if two_out else 0.0) + 0.08 * self.speed_f(r1[0]) - 0.05 * arm
                 if of == "CF":
                     p += 0.05
                 if rnd() < p:
@@ -691,9 +808,6 @@ class Game:
                 else:
                     new3 = r1
             bases[0], bases[1], bases[2] = None, br, new3
-            if extra_outs:
-                fld.pit_lines[fld.pitcher]["OUTS"] += extra_outs
-                fld.outing_outs += extra_outs
             return scored, extra_outs
         # single
         if infield_hit:
@@ -702,7 +816,7 @@ class Game:
             scored.append(r3)
         new3 = None
         if r2:
-            p = {"LF": 0.55, "CF": 0.66, "RF": 0.60}.get(of, 0.6) + (0.22 if two_out else 0.0)
+            p = {"LF": 0.48, "CF": 0.58, "RF": 0.52}.get(of, 0.52) + (0.25 if two_out else 0.0)
             p += 0.07 * self.speed_f(r2[0]) - 0.05 * arm
             if rnd() < p:
                 if rnd() < max(0.02, 0.05 + 0.025 * arm - 0.015 * self.speed_f(r2[0])):
@@ -714,7 +828,7 @@ class Game:
                 new3 = r2
         new2 = None
         if r1:
-            if new3 is None:
+            if new3 is None and not extra_outs:
                 p = {"LF": 0.15, "CF": 0.30, "RF": 0.42}.get(of, 0.28) + (0.06 if two_out else 0.0)
                 p += 0.07 * self.speed_f(r1[0]) - 0.05 * arm
                 if rnd() < p:
@@ -728,9 +842,6 @@ class Game:
             else:
                 new2 = r1
         bases[0], bases[1], bases[2] = br, new2, new3
-        if extra_outs:
-            fld.pit_lines[fld.pitcher]["OUTS"] += extra_outs
-            fld.outing_outs += extra_outs
         return scored, extra_outs
 
     # ------------------------------------------------------------------ result & decisions
@@ -788,17 +899,18 @@ class Game:
             "fld_err": {"away": away.fld_errors, "home": home.fld_errors},
             "lineups": {"away": [[pid, away.pos_of.get(pid)] for pid in away.order],
                         "home": [[pid, home.pos_of.get(pid)] for pid in home.order]},
-            "pbp": self.pbp, "batted_balls": self.bb_log,
+            "pbp": self.pbp, "batted_balls": self.bb_log, "events": self.events,
         }
 
 
 def play_game(model: MatchupModel, park, away_abbr: str, home_abbr: str, away_cfg: dict, home_cfg: dict,
-              rng: random.Random, game_id: str = "", date: str = "", log_pbp=False, log_bb=False) -> dict:
+              rng: random.Random, game_id: str = "", date: str = "", log_pbp=False, log_bb=False,
+              log_events=False) -> dict:
     """Convenience wrapper. *_cfg = dict(lineup, starter, bullpen, closer, setup)."""
     R, s = model.R, model.s
     away = TeamGame(away_abbr, away_cfg["lineup"], away_cfg["starter"], away_cfg["bullpen"],
                     away_cfg.get("closer"), away_cfg.get("setup", []), R, s, rng)
     home = TeamGame(home_abbr, home_cfg["lineup"], home_cfg["starter"], home_cfg["bullpen"],
                     home_cfg.get("closer"), home_cfg.get("setup", []), R, s, rng)
-    g = Game(model, park, away, home, rng, game_id, date, log_pbp, log_bb)
+    g = Game(model, park, away, home, rng, game_id, date, log_pbp, log_bb, log_events)
     return g.play()

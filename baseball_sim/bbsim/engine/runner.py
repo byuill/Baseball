@@ -138,5 +138,9 @@ def run(league: League, settings: SimSettings, cfg: RunConfig,
         name = cfg.name or cfg.mode
         out_dir = paths.outputs_dir() / f"{stamp}_{name}"
         save_outputs(out_dir, reps, league, settings, {**cfg.to_dict(), "base_seed": base_seed})
+        if game is not None and game.get("events"):
+            import json
+            # the full single game, including its event log: `python -m bbsim replay <folder>/game.json`
+            (out_dir / "game.json").write_text(json.dumps(game, default=str))
         log(f"Results written to {out_dir}")
     return RunResult(cfg, reps, out_dir, time.time() - t0, game, cancelled)

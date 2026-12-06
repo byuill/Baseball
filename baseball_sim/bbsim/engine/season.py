@@ -152,7 +152,7 @@ class Simulator:
 
     def play(self, away: str, home: str, park_id=None, day: int = 0, date: str = "", states: Optional[dict] = None,
              away_sp: Optional[int] = None, home_sp: Optional[int] = None, rest: bool = False, game_id: str = "",
-             log_pbp: Optional[bool] = None, log_bb: Optional[bool] = None) -> dict:
+             log_pbp: Optional[bool] = None, log_bb: Optional[bool] = None, log_events: bool = False) -> dict:
         lg, R, s, rng = self.lg, self.R, self.s, self.rng
         ta, th = lg.teams[away], lg.teams[home]
         st_a = states.get(away) if states else None
@@ -169,7 +169,8 @@ class Simulator:
         A = TeamGame(away, cfg_a["lineup"], sp_a, cfg_a["bullpen"], cfg_a["closer"], cfg_a["setup"], R, s, rng)
         H = TeamGame(home, cfg_h["lineup"], sp_h, cfg_h["bullpen"], cfg_h["closer"], cfg_h["setup"], R, s, rng)
         g = Game(self.M, park, A, H, rng, game_id, date,
-                 s.log_pbp if log_pbp is None else log_pbp, s.log_batted_balls if log_bb is None else log_bb)
+                 s.log_pbp if log_pbp is None else log_pbp, s.log_batted_balls if log_bb is None else log_bb,
+                 log_events)
         res = g.play()
         record_usage(st_a, res["pit"]["away"], sp_a, day)
         record_usage(st_h, res["pit"]["home"], sp_h, day)
@@ -264,7 +265,8 @@ def standings_from_games(games: list, lg: League) -> dict:
 def playoff_flags(st: dict, lg: League, rng: random.Random, per_league: int = 6) -> dict:
     """Current MLB format: 3 division winners + 3 wild cards per league; top-2 division winners get byes."""
     flags = {abbr: {"div": 0, "playoff": 0, "bye": 0, "best": 0} for abbr in st}
-    key = lambda a: (st[a]["W"] - st[a]["L"], rng.random())  # noqa: E731
+    tiebreak = {a: rng.random() for a in sorted(st)}   # one coin per team, so every ranking agrees
+    key = lambda a: (st[a]["W"] - st[a]["L"], tiebreak[a])  # noqa: E731
     played = [a for a in st if st[a]["W"] + st[a]["L"] > 0]
     if not played:
         return flags
@@ -368,10 +370,10 @@ def simulate_suite(league: League, settings: SimSettings, items: list, seed: Opt
 
 def simulate_game(league: League, settings: SimSettings, away: str, home: str, park_id=None,
                   away_sp: Optional[int] = None, home_sp: Optional[int] = None, seed: Optional[int] = None,
-                  log_pbp: bool = True, log_bb: bool = True) -> dict:
+                  log_pbp: bool = True, log_bb: bool = True, log_events: bool = True) -> dict:
     sim = Simulator(league, settings, seed)
     return sim.play(away, home, park_id, away_sp=away_sp, home_sp=home_sp, game_id="G1",
-                    log_pbp=log_pbp, log_bb=log_bb)
+                    log_pbp=log_pbp, log_bb=log_bb, log_events=log_events)
 
 
 def _collect(res, bat_tot, pit_tot, team_of, fld_err, lines, rep, gno):
