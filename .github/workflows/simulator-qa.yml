@@ -1,0 +1,30 @@
+name: Simulator QA
+on:
+  push:
+    branches:
+      - 'feature/simulator-quality-upgrade'
+  pull_request:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: System Qt dependencies
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon0 libfontconfig1
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q bbsim tools tests
+      - run: python -c "import PySide6.QtWidgets"
+      - run: python -m pytest -q
