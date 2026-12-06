@@ -699,6 +699,8 @@ class Game:
             pdp = 0.47 * (1.15 if hard else 0.9) * (1 - 0.10 * self.speed_f(batter))
             if pos == "1B":
                 pdp *= 0.7
+            if self.s.action_calibration:
+                pdp *= min(1.3,max(.7,self.s.action_dp))
             pdp = min(max(pdp, 0.12), 0.75)
             if rnd() < pdp:
                 bl["GIDP"] += 1

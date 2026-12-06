@@ -101,6 +101,16 @@ class SimSettings:
     injury_daily_prob: float = 0.0025  # scenario assumption per healthy player/game day
     injury_mean_days: float = 16.0
 
+    # ---- optional learned game-action calibration
+    action_calibration: bool = False
+    action_k: float = 1.0
+    action_bb: float = 1.0
+    action_hr: float = 1.0
+    action_babip: float = 1.0
+    action_x2: float = 1.0
+    action_x3: float = 1.0
+    action_dp: float = 1.0
+
     # ---- logging ------------------------------------------------------------------------
     log_pbp: bool = False
     log_batted_balls: bool = False
@@ -215,12 +225,50 @@ SETTING_INFO = {
     "bullpen_fatigue": ("Bullpen/rotation rest rules (seasons)", "Rules & manager", "bool", None, ""),
     "rest_day_prob": ("Regulars' rest-day probability", "Rules & manager", "float", (0, 0.2, 0.01), ""),
     "platoon_lineups": ("Separate lineup vs LHP", "Rules & manager", "bool", None, ""),
+    "action_calibration": ("Enable learned action weights", "Score calibration", "bool", None, "Apply bounded learned action multipliers before sampling events; does not alter scores after play."),
+    "action_k": ("Strikeout odds multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_bb": ("Walk odds multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_hr": ("Home-run odds multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_babip": ("Hit-on-contact odds multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_x2": ("Double probability multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_x3": ("Triple probability multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
+    "action_dp": ("Ground-ball double-play multiplier", "Score calibration", "float", (0.7, 1.3, 0.01), ""),
     "log_pbp": ("Log play-by-play", "Logging", "bool", None, "Large for seasons."),
     "log_batted_balls": ("Log every batted ball (spray charts)", "Logging", "bool", None, ""),
 }
 
+GUI_RECOMMENDED = "Recommended (validated, league-aware)"
+
+def gui_defaults(league=None):
+    """Best tested win-MAE configuration, conditional on available league inputs.
+
+    Only a complete-enough internally generated forecast for this target
+    qualifies for the exact forecast configuration tested in 2026.
+    Never download data or overwrite a saved/user-edited preset here.
+    """
+    base = SimSettings(talent_source="stats", use_minors=False, historical_deployment=False)
+    if league is None:
+        return base, "Historical-stat fallback; load or generate a forecast league."
+    if league.schedule and sum(bool(g.get("deployment")) for g in league.schedule) >= .95*len(league.schedule):
+        return base.copy(historical_deployment=True), "Historical replay: observed deployment (not a forecast)."
+    meta = league.meta.get("historical_forecast", {})
+    active = [league.players[pid] for t in league.teams.values() for pid in t.roster if pid in league.players]
+    def coverage(kind):
+        ps = [p for p in active if p.is_pitcher or p.bf>0] if kind=="pit" else [p for p in active if not p.is_pitcher or p.pa>0]
+        nkey = "BF" if kind=="pit" else "PA"
+        return sum(p.proj.get(kind,{}).get(nkey,0)>0 and p.proj.get("provenance",{}).get(kind,{}).get("target")==league.season for p in ps)/max(1,len(ps))
+    if (meta.get("target")==league.season and meta.get("through")==league.season-1
+        and min(coverage("bat"),coverage("pit"))>=.8):
+        return base.copy(talent_source="projections",projected_playing_time=True,
+                         stochastic_availability=True), "Forecast: best tested win MAE (7.25 in 2026 holdout)."
+    # The pre-validation settings won the fixed-roster win-MAE comparison
+    # (7.58 vs 7.94). Keep current engine and explicitly disable those adjustments.
+    return base.copy(historical_exposure_calibration=False,pitcher_k_regression_scale=1.,
+                     pitcher_hrfb_weight=0.,steal_mult=1.,steal_success_logit=0.,
+                     advance_aggression=1.), "Historical-stat fallback: best tested fixed-roster win MAE (7.58). Generate forecasts for the recommended forecast mode."
+
 PRESETS = {
-    "Default (odds ratio, regressed, park & platoon)": {},
+    GUI_RECOMMENDED: {},
     "Classic Log5, raw stats": {"regression_scale": 0.0, "platoon_mode": "none", "neutralize_home_park": False,
                                 "bip_model": "player_babip"},
     "Simple average of batter & pitcher": {"pa_method": "average", "babip_method": "average",
@@ -240,6 +288,7 @@ PRESETS = {
     "Old-school rules (no ghost runner, starters go deep)": {"extra_inning_runner": False,
                                                              "starter_pitch_mult": 1.2,
                                                              "max_times_through": 0},
+    "Standard engine defaults (odds ratio, regressed, park & platoon)": {},
 }
 
 

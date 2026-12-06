@@ -333,6 +333,14 @@ class MatchupModel:
         up = hf * (1 + t) * q            # multiplier on batter-positive events
         down = (1 / hf) * (1 - t) / q    # multiplier on strikeouts
         v = [v[0] * g("so") * down, v[1] * g("bb") * up, v[2], v[3] * g("hr") * up, v[4]]
+        if s.action_calibration:
+            v[0] *= min(1.3,max(.7,s.action_k))
+            v[1] *= min(1.3,max(.7,s.action_bb))
+            v[3] *= min(1.3,max(.7,s.action_hr))
+            # Adjust contact odds, not the already sampled outcome.
+            p0 = min(.999,max(.001,target))
+            w = min(1.3,max(.7,s.action_babip))
+            target = w*p0/(1-p0+w*p0)
         sv = sum(v)
         v = [x / sv for x in v]
         mu = Matchup()
@@ -350,6 +358,9 @@ class MatchupModel:
         if pf:
             m2 *= g("2b") / g("1b")
             m3 *= g("3b") / g("1b")
+        if s.action_calibration:
+            m2 *= min(1.3,max(.7,s.action_x2))
+            m3 *= min(1.3,max(.7,s.action_x3))
         mu.m2, mu.m3 = m2, m3
         mu.speed_dev = b.speed - R.lg_speed
         self._mu[key] = mu
