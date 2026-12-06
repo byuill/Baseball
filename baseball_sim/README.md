@@ -37,7 +37,7 @@ to use another folder.
 
 | Tab | What it does |
 |---|---|
-| **1. Data** | Choose the roster season, "current rosters", up to 3 stat seasons with Marcel weights (5/4/3), the schedule season, and which data sets to fetch. Then *Download*, *Build league from cache* or *Download + build*. You can also load and save league files, create a synthetic (fictional) league, or rebuild depth charts. |
+| **1. Data** | Choose the roster season, "current rosters", up to 3 stat seasons with Marcel weights (5/4/3), the schedule season, and which data sets to fetch (including minor-league stats). Then *Download*, *Build league from cache* or *Download + build*. You can also load and save league files, create a synthetic (fictional) league, or rebuild depth charts. **Projections & minor leagues**: download projections from FanGraphs or import FanGraphs CSV exports (optionally adding projected prospects as free agents), and attach translated minor-league stats. |
 | **2. Teams & lineups** | Active roster and reserves, each player's role, and the home park's factors. Edit the lineups vs RHP and vs LHP (player + position), drag to reorder the rotation and bullpen, and pick the closer and setup men. You can also auto-build or validate. Double-click a player for splits, sim ratings, a batted-ball chart, pitching, Statcast and fielding. |
 | **3. Players** | Search or filter every player (team, free agents, batters/pitchers, position, minimum PA/BF, synthetic). |
 | **4. Roster editor** | Two team panels, either of which can be the free-agent pool. Trade (any number for any number), move, release and switch players between active and reserve. **Create synthetic players** from archetypes or from scratch (rates, batted-ball profile, speed, defense by position), or clone and edit a real player. Depth charts rebuild automatically if you want. Save the league under any name. |
@@ -72,6 +72,10 @@ hit-on-contact rate, the batted-ball type, contact quality and spray direction.
   of league and replacement level, or either one.
 * Optionally, each replicate samples "true talent" from the Beta posterior.
 * Optional daily hot/cold form.
+* **Talent source**: *stats*, imported *projections*, or a *blend* (default). In the blend, players with little
+  history lean on the projection.
+* **Minor-league stats** are translated to MLB equivalents. They can be turned on or off, and their weight
+  can be adjusted.
 
 **Platoon.** Use each player's observed split (regressed), a league-average platoon split, or none.
 
@@ -107,7 +111,20 @@ batted-ball + defense; neutral environment; high uncertainty; old-school rules.
   * Outs Above Average by position, outfield arm strength and catcher pop time.
   * Statcast park factors by batter handedness (3-year rolling).
 
-Raw downloads are cached under `bbsim_data/raw/<season>/`. Builds can be re-run offline.
+* **Minor leagues** (MLB Stats API, Triple-A to Single-A): stats are translated into MLB-equivalent lines.
+  * Each player is normalised against his own league's environment, so the Pacific Coast League and the
+    International League are handled separately.
+  * Level-difficulty factors and level-reliability weights are then applied (`bbsim/data/minors.py`).
+  * Rookies and call-ups are therefore rated from real evidence rather than the league prior.
+* **Projections** (optional): FanGraphs Steamer, ZiPS, THE BAT, ATC, OOPSY or Depth Charts.
+  * Import them from the Data tab or with `python -m bbsim projections`.
+  * Sources are a FanGraphs CSV export (always works) or a best-effort direct download (works at the time of
+    writing; FanGraphs has no official API).
+  * Projected players who aren't on a 40-man roster can be added as free agents.
+  * See [docs/FANGRAPHS.md](docs/FANGRAPHS.md) for the current status and fallbacks.
+
+Raw downloads are cached under `bbsim_data/raw/<season>/` and `bbsim_data/projections/`. Builds can be re-run
+offline.
 
 ## Calibration check (real 2026 data, 2027 schedule, default assumptions)
 
@@ -133,6 +150,9 @@ python -m bbsim season   --league mlb_2027.json.gz --reps 10 --workers 4 --set p
 python -m bbsim game     --league mlb_2027.json.gz --away LAD --home NYY
 python -m bbsim suite    --league mlb_2027.json.gz --suite suite.json --reps 5
 python -m bbsim synthetic                                                      # offline demo league
+python -m bbsim minors      --league mlb_2027.json.gz --download                 # attach minor-league MLEs
+python -m bbsim projections --league mlb_2027.json.gz --fetch steamer --add-missing
+python -m bbsim projections --league mlb_2027.json.gz --file steamer_bat.csv steamer_pit.csv
 ```
 
 `--league` accepts a path or a file name in `bbsim_data/leagues/`. `--preset NAME`, `--settings file.json`

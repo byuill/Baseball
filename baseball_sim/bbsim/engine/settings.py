@@ -42,6 +42,10 @@ class SimSettings:
     regression_target: str = "blend"       # league | replacement | blend (by playing time)
     talent_sampling: bool = False          # draw true talent from posterior each replicate
     daily_form_sd: float = 0.0             # game-to-game hot/cold variation (multiplier SD)
+    talent_source: str = "blend"           # stats | blend | projections (only matters once projections exist)
+    projection_weight: float = 0.5         # weight of the projection in "blend" for an established player
+    use_minors: bool = True                # include translated minor-league stats (MLEs)
+    mle_weight: float = 1.0                # multiplier on the (already level-discounted) MLE playing time
 
     # ---- platoon ----------------------------------------------------------------
     platoon_mode: str = "observed"         # none | league | observed (regressed)
@@ -139,6 +143,18 @@ SETTING_INFO = {
                         "Adds parameter uncertainty: each simulated season draws new 'true' rates."),
     "daily_form_sd": ("Daily form SD (hot/cold)", "Talent", "float", (0, 0.3, 0.01),
                       "Random game-level multiplier on each player's quality."),
+    "talent_source": ("Talent source", "Talent", "choice", ("blend", "stats", "projections"),
+                      "stats = regressed MLB (+ minor-league) stats only; projections = imported projections "
+                      "(Steamer, ZiPS ...) where available; blend = mix of the two, leaning on the projection "
+                      "for players with little history. Players without a projection always use stats."),
+    "projection_weight": ("  projection weight (blend)", "Talent", "float", (0, 1, 0.05),
+                          "Weight of the projection for an established player (300+ PA/BF). Players with less "
+                          "history lean further toward the projection."),
+    "use_minors": ("Use minor-league stats (MLEs)", "Talent", "bool", None,
+                   "Add Triple-A ... Single-A stats translated to MLB-equivalents (league- and "
+                   "level-adjusted, down-weighted) to each player's record."),
+    "mle_weight": ("  minor-league weight", "Talent", "float", (0, 2, 0.1),
+                   "Multiplier on the playing time credited to translated minor-league stats."),
     "platoon_mode": ("Platoon (L/R) handling", "Platoon", "choice", ("observed", "league", "none"),
                      "observed = player's own regressed splits; league = league-average platoon effect."),
     "platoon_reg_pa": ("Split regression PA", "Platoon", "float", (0, 3000, 50), ""),

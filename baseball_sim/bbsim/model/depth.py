@@ -42,9 +42,27 @@ def league_woba(lg: dict) -> float:
             + hits * ((1 - x2 - x3) * WOBA_W["1B"] + x2 * WOBA_W["2B"] + x3 * WOBA_W["3B"]))
 
 
+def _eff(counts: dict, mle: dict) -> dict:
+    """MLB counts plus translated minor-league counts."""
+    c = dict(counts or {})
+    for k, v in (mle or {}).items():
+        c[k] = c.get(k, 0.0) + v
+    return c
+
+
+def _proj_w(n: float) -> float:
+    """Depth-chart weight of an imported projection given n PA/BF of history."""
+    return 1.0 - 0.5 * min(n / 600.0, 1.0)
+
+
 def batter_value(p: Player, lg: dict, vs: str = None) -> float:
     """Offensive runs per 600 PA above league average (optionally vs a pitcher hand)."""
-    base = woba(p.batting.get("all", {}), lg)
+    c = _eff(p.batting.get("all", {}), p.mle_bat)
+    base = woba(c, lg)
+    pb = (p.proj or {}).get("bat")
+    if pb and pb.get("PA", 0) > 0:
+        w = _proj_w(c.get("PA", 0))
+        base = w * woba(pb, lg, reg_pa=0.0) + (1 - w) * base
     if vs:
         split = p.batting.get("v" + vs, {})
         if split.get("PA", 0) > 0:
@@ -70,6 +88,8 @@ def fielding_value(p: Player, pos: str) -> float:
     f = p.fielding.get(pos)
     inn = f.get("inn", 0) if f else 0
     if inn < 20:
+        if pos == p.pos:   # his listed primary position (e.g. a rookie's minor-league position): unknown, not unfit
+            return -4.0
         sim = [q for q in SIMILAR.get(pos, ()) if p.fielding.get(q, {}).get("inn", 0) >= 100]
         return NO_EXPERIENCE_RUNS.get(pos, -15) * (0.5 if sim else 1.0)
     srd = f.get("srd", 0.0) * inn / (inn + 600.0)
@@ -80,22 +100,31 @@ def fielding_value(p: Player, pos: str) -> float:
 
 def pitcher_value(p: Player, lg: dict) -> float:
     """Runs saved per 200 BF vs league average from a regressed FIP-style rate."""
-    c = p.pitching.get("all", {})
+    c = _eff(p.pitching.get("all", {}), p.mle_pit)
     lp = lg.get("pa", {})
     bf = c.get("BF", 0)
-    if bf <= 0:
+    q = (p.proj or {}).get("pit")
+    if bf <= 0 and not (q and q.get("BF")):
         return -6.0
     k = (c.get("K", 0) + 70 * lp.get("K", .22)) / (bf + 70)
     bb = (c.get("BB", 0) + c.get("HBP", 0) + 170 * (lp.get("BB", .083) + lp.get("HBP", .011))) / (bf + 170)
     hr = (c.get("HR", 0) + 700 * lp.get("HR", .03)) / (bf + 700)
+    if q and q.get("BF", 0) > 0:
+        w, qb = _proj_w(bf), q["BF"]
+        k = w * q.get("K", 0) / qb + (1 - w) * k
+        bb = w * (q.get("BB", 0) + q.get("HBP", 0.009 * qb)) / qb + (1 - w) * bb
+        hr = w * q.get("HR", 0) / qb + (1 - w) * hr
     lg_val = 13 * lp.get("HR", .03) + 3 * (lp.get("BB", .083) + lp.get("HBP", .011)) - 2 * lp.get("K", .22)
     val = 13 * hr + 3 * bb - 2 * k
     return (lg_val - val) * 200 / 3.0 * 0.9
 
 
 def is_starter(p: Player) -> bool:
-    c = p.pitching.get("all", {})
+    c = _eff(p.pitching.get("all", {}), p.mle_pit)
     g, gs = c.get("G", 0), c.get("GS", 0)
+    q = (p.proj or {}).get("pit")
+    if g < 3 and q and q.get("G"):
+        g, gs = q["G"], q.get("GS", 0)
     return gs >= 3 and gs >= 0.4 * max(g, 1)
 
 

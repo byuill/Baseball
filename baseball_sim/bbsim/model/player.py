@@ -40,6 +40,12 @@ class Player:
     # fielding by position: {"SS": {"inn":..,"ch":..,"e":..,"oaa":..,"srd":..,"arm":..}, ...}
     fielding: dict = field(default_factory=dict)
     notes: str = ""
+    # imported projections: {"system": "steamer", "team": "NYY", "bat": {PA, H, HR ...}, "pit": {BF, IP ...}}
+    proj: dict = field(default_factory=dict)
+    # minor-league stats translated to MLB-equivalent, already weighted (see bbsim.data.minors)
+    mle_bat: dict = field(default_factory=dict)
+    mle_pit: dict = field(default_factory=dict)
+    mle_info: dict = field(default_factory=dict)    # raw PA/BF by "level season", for display
 
     # ------------------------------------------------------------------ helpers
     def to_dict(self) -> dict:

@@ -96,7 +96,7 @@ def _season_weights(stats_seasons: list, weights: Optional[list]) -> dict:
 
 def build_league(season: int, stats_seasons: list, weights: Optional[list] = None,
                  schedule_season: Optional[int] = None, current_rosters: bool = True,
-                 active_size: int = 26, log: Log = print) -> League:
+                 active_size: int = 26, log: Log = print, minors: bool = True) -> League:
     log = log or (lambda m: None)
     sw = _season_weights(stats_seasons, weights)
     latest = max(sw)
@@ -340,6 +340,11 @@ def build_league(season: int, stats_seasons: list, weights: Optional[list] = Non
     lg.lg = compute_league_averages(lg)
     log("League averages: " + json.dumps({k: (round(v, 4) if isinstance(v, float) else v)
                                           for k, v in lg.lg.items() if not isinstance(v, dict)}))
+
+    # ------------------------------------------------------------------ minor leagues (MLEs)
+    if minors:
+        from .minors import attach_minors
+        attach_minors(lg, sw, log=log)
 
     # ------------------------------------------------------------------ depth charts
     from ..model.depth import build_all_depth

@@ -7,6 +7,8 @@
     python -m bbsim game     --league mlb_2027.json.gz --away LAD --home NYY
     python -m bbsim suite    --league mlb_2027.json.gz --suite suite.json --reps 5
     python -m bbsim synthetic                                                      # -> leagues/synthetic.json.gz
+    python -m bbsim projections --league mlb_2027.json.gz --file steamer_bat.csv steamer_pit.csv --add-missing
+    python -m bbsim minors   --league mlb_2027.json.gz --download
 """
 from __future__ import annotations
 
@@ -34,6 +36,14 @@ def _settings(args):
             v = float(v)
         setattr(s, k, v)
     return s
+
+
+def _league_with_path(path):
+    from .model.league import League
+    for cand in (Path(path), paths.ROOT / path, paths.leagues_dir() / path):
+        if cand.exists():
+            return League.load(cand), cand
+    raise SystemExit(f"league file not found: {path} (also looked in {paths.leagues_dir()})")
 
 
 def _league(path):
@@ -67,6 +77,21 @@ def main(argv=None):
     p.add_argument("--teams", type=int, default=30)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default=None)
+
+    p = sub.add_parser("projections", help="import projections (FanGraphs CSV export, or best-effort download)")
+    p.add_argument("--league", required=True)
+    p.add_argument("--file", nargs="*", default=[], help="projection CSV/JSON files (batters and/or pitchers)")
+    p.add_argument("--fetch", default=None, metavar="SYSTEM",
+                   help="try to download from FanGraphs (steamer, zips, thebat, atc, fangraphsdc ...)")
+    p.add_argument("--system", default=None, help="label stored with the projections (default: file name)")
+    p.add_argument("--add-missing", action="store_true", help="add projected players not in the league as FAs")
+    p.add_argument("--clear", action="store_true", help="remove all projections first")
+    p.add_argument("--out", default=None, help="output league file (default: overwrite)")
+    p = sub.add_parser("minors", help="attach minor-league stats (translated to MLB-equivalents) to a league")
+    p.add_argument("--league", required=True)
+    p.add_argument("--download", action="store_true", help="download missing minor-league data first")
+    p.add_argument("--refresh", action="store_true")
+    p.add_argument("--out", default=None, help="output league file (default: overwrite)")
 
     def sim_args(p):
         p.add_argument("--league", required=True)
@@ -105,6 +130,36 @@ def main(argv=None):
         lg = build_league(args.season, args.stats, args.weights, args.schedule, not args.historical_rosters)
         out = args.out or paths.leagues_dir() / f"mlb_{args.schedule or args.season}.json.gz"
         print("saved", lg.save(out))
+        return 0
+    if args.cmd in ("projections", "minors"):
+        lg, src = _league_with_path(args.league)
+        if args.cmd == "minors":
+            from .data.minors import attach_minors
+            sw = {int(k): v for k, v in (lg.meta.get("season_weights") or {}).items()} or {lg.season - 1: 1.0}
+            attach_minors(lg, sw, log=print, download=args.download, refresh=args.refresh)
+        else:
+            from .data import projections as pj
+            if args.clear:
+                pj.clear_projections(lg)
+            for f in args.file:
+                kind, rows = pj.load_projection_file(f)
+                pj.apply_projections(lg, rows, kind, args.system or Path(f).stem, args.add_missing, log=print)
+            if args.fetch:
+                for kind in ("bat", "pit"):
+                    try:
+                        data = pj.fetch_fangraphs(args.fetch, kind, log=print)
+                    except (pj.FanGraphsBlocked, pj.ProjectionsUnavailable) as e:
+                        print(str(e))
+                        return 2
+                    k, rows = pj.normalize_rows(data, kind)
+                    pj.apply_projections(lg, rows, k, args.fetch, args.add_missing, log=print)
+            if args.add_missing and lg.meta.get("minors"):   # new players get their minor-league records too
+                from .data.minors import attach_minors
+                sw = {int(k): v for k, v in (lg.meta.get("season_weights") or {}).items()}
+                attach_minors(lg, sw, log=print)
+        from .model.depth import build_all_depth
+        build_all_depth(lg, only_auto=True)
+        print("saved", lg.save(args.out or src))
         return 0
     if args.cmd == "synthetic":
         from .data.synthetic import synthetic_league

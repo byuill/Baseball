@@ -17,6 +17,7 @@ from typing import Optional
 
 from ..model.constants import (REG_BAT, REG_PIT, REG_ERR_CH, OUT_OF_POS_PENALTY, DEFAULT_LEAGUE)
 from ..model.league import League
+from ..data.projections import projected_rates_bat, projected_rates_pit
 from ..model.player import Player
 from .settings import SimSettings
 
@@ -123,12 +124,48 @@ class Ratings:
     # ---------------------------------------------------------------- helpers
     def _park_adj(self, p: Player) -> dict:
         """Divisors that remove half a season of home-park influence from a player's stats."""
-        if not self.s.neutralize_home_park or not p.orig_team or p.orig_team not in self.league.teams:
+        return self._park_adj_team(p.orig_team)
+
+    def _park_adj_team(self, abbr) -> dict:
+        if not self.s.neutralize_home_park or not abbr or abbr not in self.league.teams:
             return {}
-        park = self.league.home_park(p.orig_team)
+        park = self.league.home_park(abbr)
         f = lambda k: 0.5 + 0.5 * park.factor(k)  # noqa: E731
         return {"K": f("so"), "BB": f("bb"), "HR": f("hr"), "HBP": 1.0, "BABIP": f("bacon"),
                 "X2B": f("2b") / f("1b"), "X3B": f("3b") / f("1b")}
+
+    def _with_mle(self, c: dict, mle: dict, adj: dict) -> dict:
+        """MLB counts plus translated minor-league counts (MLE).
+
+        MLE counts are already park/league neutral; they are multiplied by the player's home-park divisors here
+        so that the neutralisation applied later to the combined line leaves them unchanged.
+        """
+        s = self.s
+        if not mle or not s.use_minors or s.mle_weight <= 0:
+            return c
+        w = s.mle_weight
+        a = lambda k: adj.get(k, 1.0)  # noqa: E731
+        out = dict(c)
+        for k, v in mle.items():
+            if k == "H":
+                continue
+            mult = a(k) if k in ("K", "BB", "HBP", "HR") else a("X2B") if k == "2B" else a("X3B") if k == "3B" else 1.0
+            out[k] = out.get(k, 0.0) + w * v * mult
+        nh = mle.get("H", 0.0) - mle.get("HR", 0.0)
+        out["H"] = c.get("H", 0.0) + w * (nh * a("BABIP") + mle.get("HR", 0.0) * a("HR"))
+        return out
+
+    def _proj_weight(self, has_proj: bool, n: float) -> float:
+        """Weight of an imported projection vs the stats-based estimate (n = PA/BF of history)."""
+        s = self.s
+        if not has_proj or s.talent_source == "stats":
+            return 0.0
+        if s.talent_source == "projections":
+            return 1.0
+        return 1.0 - (1.0 - s.projection_weight) * min(n / 300.0, 1.0)
+
+    def _proj_adj(self, p: Player) -> dict:
+        return self._park_adj_team((p.proj or {}).get("team") or self.league.team_of(p.id))
 
     def _shrink(self, count: float, n: float, prior: float, k: float) -> float:
         km = k * self.s.regression_scale
@@ -172,9 +209,9 @@ class Ratings:
         s = self.s
         r = BatR()
         r.pid, r.name, r.bats, r.pos = p.id, p.name, (p.bats if p.bats in ("L", "R", "S") else "R"), p.pos
-        c = p.batting.get("all", {}) or {}
-        n = float(c.get("PA", 0) or 0)
         adj = self._park_adj(p)
+        c = self._with_mle(p.batting.get("all", {}) or {}, p.mle_bat, adj)
+        n = float(c.get("PA", 0) or 0)
         lgh = self.lg_bh[r.bats]
         overall = {}
         for i, e in enumerate(STAT4):
@@ -184,6 +221,14 @@ class Ratings:
         hits = c.get("H", 0) - c.get("HR", 0)
         babip = self._shrink(hits / adj.get("BABIP", 1.0), max(bip, 0), self._prior(self.lg_bh_babip[r.bats],
                              REPL_BAT["BABIP"], n), REG_BAT["BABIP"])
+        pr = projected_rates_bat(p.proj) if p.proj else None
+        wp = self._proj_weight(pr is not None, n)
+        padj = self._proj_adj(p) if wp > 0 else {}
+        mix = lambda cur, key, div=1.0: cur if (wp <= 0 or pr.get(key) is None) else \
+            (1 - wp) * cur + wp * pr[key] / div  # noqa: E731
+        for e in STAT4:
+            overall[e] = mix(overall[e], e, padj.get(e, 1.0))
+        babip = mix(babip, "BABIP", padj.get("BABIP", 1.0))
         # speed (needed for priors of triples and steals)
         if p.speed:
             r.speed = p.speed
@@ -195,6 +240,8 @@ class Ratings:
                             self._prior(self.lg_x2, REPL_BAT["X2B"], n), REG_BAT["X2B"])
         x3_prior = self._prior(self.lg_x3, REPL_BAT["X3B"], n) * max(0.25, 1 + 0.35 * sp_dev)
         r.x3 = self._shrink(c.get("3B", 0) / adj.get("X3B", 1.0), nh, x3_prior, REG_BAT["X3B"])
+        r.x2 = mix(r.x2, "X2B", padj.get("X2B", 1.0))
+        r.x3 = mix(r.x3, "X3B", padj.get("X3B", 1.0))
         # platoon splits
         r.pa, r.babip = {}, {}
         for ph in "LR":
@@ -232,6 +279,8 @@ class Ratings:
         r.sb_att = (att + k_sb * att_prior) / (opps + k_sb)
         succ_prior = min(max(self.lg_sb_succ + 0.03 * sp_dev, 0.4), 0.95)
         r.sb_succ = (c.get("SB", 0) + k_sb * succ_prior) / (att + k_sb)
+        r.sb_att = mix(r.sb_att, "SB_ATT")
+        r.sb_succ = mix(r.sb_succ, "SB_SUCC")
         return r
 
     def _profile(self, bb: dict, c: dict, REG: dict):
@@ -268,9 +317,9 @@ class Ratings:
         s = self.s
         r = PitR()
         r.pid, r.name, r.throws = p.id, p.name, (p.throws if p.throws in ("L", "R") else "R")
-        c = p.pitching.get("all", {}) or {}
-        n = float(c.get("BF", 0) or 0)
         adj = self._park_adj(p)
+        c = self._with_mle(p.pitching.get("all", {}) or {}, p.mle_pit, adj)
+        n = float(c.get("BF", 0) or 0)
         lgp = self.lg_ph[r.throws]
         overall = {}
         for i, e in enumerate(STAT4):
@@ -280,6 +329,15 @@ class Ratings:
         hits = c.get("H", 0) - c.get("HR", 0)
         babip = self._shrink(hits / adj.get("BABIP", 1.0), max(bip, 0),
                              self._prior(self.lg_ph_babip[r.throws], REPL_PIT["BABIP"], n), REG_PIT["BABIP"])
+        pr = projected_rates_pit(p.proj) if p.proj else None
+        wp = self._proj_weight(pr is not None, n)
+        if wp > 0:
+            padj = self._proj_adj(p)
+            for e in STAT4:
+                if pr.get(e) is not None:
+                    overall[e] = (1 - wp) * overall[e] + wp * pr[e] / padj.get(e, 1.0)
+            if pr.get("BABIP") is not None:
+                babip = (1 - wp) * babip + wp * pr["BABIP"] / padj.get("BABIP", 1.0)
         r.pa, r.babip = {}, {}
         for bh in "LR":
             vec = []
@@ -304,6 +362,9 @@ class Ratings:
         np_ = c.get("NP", 0)
         r.np_pa = (np_ + 200 * self.lg_np) / (n + 200) if np_ else self.lg_np
         g, gs = c.get("G", 0), c.get("GS", 0)
+        if g < 3 and pr and pr.get("G"):   # no usable history: projected role (G/GS/IP)
+            g, gs = pr["G"], pr.get("GS") or 0
+            np_ = (pr.get("IP") or 0) * 16.0   # ~16 pitches per inning
         r.is_sp = gs >= 3 and gs >= 0.4 * max(g, 1)
         if gs >= 1 and np_:
             per_start = max((np_ - (g - gs) * 17.0) / gs, 30.0)
@@ -341,6 +402,8 @@ class Ratings:
             if f.get("arm") and lg_arm:
                 arm = min(max((f["arm"] - lg_arm) / 4.0, -2.0), 2.0)
             return (srd, err, arm)
+        if pos == p.pos:   # listed primary position without MLB innings (rookie): slightly below average
+            return (-0.004, lg_err * 1.15, 0.0)
         sim = any(p.fielding.get(q, {}).get("inn", 0) >= 100 for q in SIMILAR.get(pos, ()))
         pen = OUT_OF_POS_PENALTY.get(pos, -0.02) * (0.5 if sim else 1.0)
         return (pen, lg_err * 1.5, -0.5 if pos in ("LF", "CF", "RF") else 0.0)

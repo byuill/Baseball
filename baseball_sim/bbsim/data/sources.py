@@ -170,7 +170,7 @@ def savant_park_factors(season: int, bat_side: str = "", rolling: int = 3, refre
 
 # ----------------------------------------------------------------------------- orchestration
 STEPS = ("teams", "rosters", "bios", "batting", "pitching", "fielding", "splits", "statcast",
-         "sprint", "defense", "parks", "venues", "schedule")
+         "sprint", "defense", "parks", "venues", "schedule", "minors")
 
 
 def download_all(season: int, stats_seasons: list, schedule_season: Optional[int] = None,
@@ -203,6 +203,12 @@ def download_all(season: int, stats_seasons: list, schedule_season: Optional[int
             tasks.append((f"statcast pitchers {s}", lambda s=s: savant_custom("pitcher", s, refresh, log)))
         if "sprint" in steps:
             tasks.append((f"sprint speed {s}", lambda s=s: savant_sprint(s, refresh, log)))
+        if "minors" in steps:
+            from .minors import LEVELS, minor_stats
+            for sid, lev in LEVELS.items():
+                for grp in ("hitting", "pitching"):
+                    tasks.append((f"minor leagues {lev} {grp} {s}",
+                                  lambda s=s, sid=sid, grp=grp: minor_stats(grp, s, sid, refresh, log)))
         if "defense" in steps:
             tasks.append((f"outs above average {s}", lambda s=s: savant_oaa(s, refresh, log)))
             tasks.append((f"arm strength {s}", lambda s=s: savant_arm(s, refresh, log)))
@@ -283,4 +289,6 @@ def raw_available(season: int) -> dict:
     }
     out = {k: (d / v).exists() for k, v in files.items()}
     out["rosters"] = (d / "rosters").exists() and any((d / "rosters").iterdir())
+    out["minor leagues"] = all((d / f"milb_{g}_{sid}.json").exists() for sid in (11, 12, 13, 14)
+                               for g in ("hitting", "pitching"))
     return out

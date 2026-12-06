@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QProgressBar, QPushButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
@@ -18,6 +18,7 @@ STEP_LABELS = {
     "splits": "L/R platoon splits", "statcast": "Statcast batted-ball profiles",
     "sprint": "Sprint speed", "defense": "OAA, arm strength, catcher pop time",
     "parks": "Statcast park factors (All/L/R)", "venues": "Ballpark dimensions", "schedule": "Season schedule",
+    "minors": "Minor-league stats (AAA-A)",
 }
 
 
@@ -113,6 +114,46 @@ class DataTab(QWidget):
         b_syn.clicked.connect(self.new_synthetic)
         b_depth.clicked.connect(self.rebuild_depth)
 
+        # ---------------------------------------------------------------- projections & minors
+        from ..data.projections import FG_SYSTEMS
+        pj = QGroupBox("3. Projections && minor leagues (applied to the loaded league)")
+        pv = QVBoxLayout(pj)
+        r1 = QHBoxLayout()
+        self.fg_system = QComboBox()
+        for k, lab in FG_SYSTEMS.items():
+            self.fg_system.addItem(lab, k)
+        b_fg = QPushButton("Download from FanGraphs")
+        b_fg.setToolTip("Best effort: FanGraphs has no official API and may refuse automated requests. "
+                        "Use 'Import projection files' with CSVs exported from fangraphs.com/projections otherwise.")
+        b_imp = QPushButton("Import projection files...")
+        b_clr = QPushButton("Clear projections")
+        for w in (QLabel("System:"), self.fg_system, b_fg, b_imp, b_clr):
+            r1.addWidget(w)
+        r1.addStretch()
+        pv.addLayout(r1)
+        r2 = QHBoxLayout()
+        self.add_missing = QCheckBox("Add projected players missing from the league as free agents, if projected for at least")
+        self.min_new = QSpinBox()
+        self.min_new.setRange(0, 700)
+        self.min_new.setValue(50)
+        self.min_new.setSuffix(" PA / BF")
+        r2.addWidget(self.add_missing)
+        r2.addWidget(self.min_new)
+        r2.addStretch()
+        pv.addLayout(r2)
+        r3 = QHBoxLayout()
+        b_min = QPushButton("Attach minor-league stats (download if needed)")
+        r3.addWidget(b_min)
+        r3.addStretch()
+        pv.addLayout(r3)
+        self.proj_label = QLabel()
+        self.proj_label.setWordWrap(True)
+        pv.addWidget(self.proj_label)
+        b_fg.clicked.connect(self.fetch_projections)
+        b_imp.clicked.connect(self.import_projections)
+        b_clr.clicked.connect(self.clear_projections)
+        b_min.clicked.connect(self.attach_minors)
+
         # ---------------------------------------------------------------- log
         self.progress = QProgressBar()
         self.log = QPlainTextEdit()
@@ -120,9 +161,14 @@ class DataTab(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
 
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.addWidget(lf, 1)
+        rv.addWidget(pj)
         lay = QGridLayout(self)
         lay.addWidget(dl, 0, 0)
-        lay.addWidget(lf, 0, 1)
+        lay.addWidget(right, 0, 1)
         lay.addWidget(self.status, 1, 0, 1, 2)
         lay.addWidget(self.progress, 2, 0, 1, 2)
         lay.addWidget(self.log, 3, 0, 1, 2)
@@ -165,12 +211,90 @@ class DataTab(QWidget):
         lg = self.app.league
         if lg is None:
             self.cur_label.setText("No league loaded.")
+            self.proj_label.setText("")
             return
+        pm, mm = lg.meta.get("projections") or {}, lg.meta.get("minors")
+        parts = [f"{'Batters' if k == 'bat' else 'Pitchers'}: {v['system']} ({v['matched']} matched"
+                 f"{', ' + str(v['added']) + ' added' if v.get('added') else ''}, {v.get('imported', '')})"
+                 for k, v in pm.items()]
+        self.proj_label.setText(
+            "Projections - " + ("; ".join(parts) if parts else "none imported") + ".  Minor leagues - " +
+            (f"{mm['players']} players with translated stats ({', '.join(map(str, mm['seasons']))})" if mm
+             else "not attached") + ".  Use them via Assumptions > Talent source.")
         n_syn = sum(1 for p in lg.players.values() if p.synthetic)
         self.cur_label.setText(
             f"<b>{lg.name}</b><br>{len(lg.teams)} teams, {len(lg.players)} players ({n_syn} synthetic), "
             f"{len(lg.parks) - 1} parks, {len(lg.schedule)} scheduled games.<br>"
             f"File: {self.app.league_path or '(unsaved)'}{' - <i>modified</i>' if self.app.dirty else ''}")
+
+    # ------------------------------------------------------------------ projections & minors
+    def _league_job(self, fn, what):
+        lg = self.app.league
+        if lg is None:
+            error_box(self, "No league", "Load or build a league first.")
+            return
+
+        def job(log, progress, cancelled):
+            fn(lg, log)
+            if self.add_missing.isChecked() and lg.meta.get("minors"):
+                from ..data.minors import attach_minors
+                sw = {int(k): v for k, v in (lg.meta.get("season_weights") or {}).items()}
+                attach_minors(lg, sw, log=log)
+            from ..model.depth import build_all_depth
+            build_all_depth(lg, only_auto=True)
+            log(f"{what} done; depth charts of auto-managed teams rebuilt. Save the league to keep the changes.")
+            return ("modified", lg)
+        self._run(job)
+
+    def fetch_projections(self):
+        from ..data import projections as pj
+        system = self.fg_system.currentData()
+        add, mn = self.add_missing.isChecked(), self.min_new.value()
+
+        def fn(lg, log):
+            for kind in ("bat", "pit"):
+                try:
+                    data = pj.fetch_fangraphs(system, kind, refresh=self.refresh.isChecked(), log=log)
+                except (pj.FanGraphsBlocked, pj.ProjectionsUnavailable) as e:
+                    log(str(e))
+                    continue
+                k, rows = pj.normalize_rows(data, kind)
+                pj.apply_projections(lg, rows, k, system, add, log=log, min_new=mn)
+        self._league_job(fn, "Projection download")
+
+    def import_projections(self):
+        from ..data import projections as pj
+        files, _ = QFileDialog.getOpenFileNames(self, "Projection files (FanGraphs CSV export or JSON)",
+                                                str(paths.ROOT), "Projections (*.csv *.json);;All files (*)")
+        if not files:
+            return
+        system = self.fg_system.currentData()
+        add, mn = self.add_missing.isChecked(), self.min_new.value()
+
+        def fn(lg, log):
+            for f in files:
+                kind, rows = pj.load_projection_file(f)
+                log(f"{Path(f).name}: {len(rows)} {'batter' if kind == 'bat' else 'pitcher'} rows")
+                pj.apply_projections(lg, rows, kind, system, add, log=log, min_new=mn)
+        self._league_job(fn, "Projection import")
+
+    def clear_projections(self):
+        from ..data.projections import clear_projections
+        if self.app.league is not None:
+            clear_projections(self.app.league)
+            self.app.mark_roster_changed()
+            self.say("Projections removed.")
+
+    def attach_minors(self):
+        from ..data.minors import attach_minors
+
+        def fn(lg, log):
+            sw = {int(k): v for k, v in (lg.meta.get("season_weights") or {}).items()}
+            if not sw:
+                s0 = (lg.season or dt.date.today().year) - 1
+                sw = {s0: 1.0, s0 - 1: 0.8, s0 - 2: 0.6}
+            attach_minors(lg, sw, log=log, download=True, refresh=self.refresh.isChecked())
+        self._league_job(fn, "Minor-league translation")
 
     def _stats_seasons(self):
         out = [(s, sp.value()) for cb, sp, s in self.stat_boxes if cb.isChecked()]
@@ -231,7 +355,10 @@ class DataTab(QWidget):
         self.set_busy(False)
         self.refresh_status()
         self.refresh_files()
-        if res:
+        if res and res[0] == "modified":
+            self.app.mark_roster_changed()
+            self.refresh_label()
+        elif res:
             lg, out = res
             self.app.set_league(lg, out)
             self.say("League loaded.")

@@ -32,6 +32,9 @@ def player_rows(lg, ids, role_of=None, status_of=None) -> pd.DataFrame:
         row.update({"IP": round(pt.get("IP"), 1) if pt else None, "ERA": pt.get("ERA"), "FIP": pt.get("FIP"),
                     "K%": pt.get("K%") if pt else b.get("K%"), "BB%": pt.get("BB%") if pt else b.get("BB%"),
                     "SV": r0(pt.get("SV")), "Pit runs/200BF": round(pitcher_value(p, lg.lg), 1) if p.pitching else None})
+        pj = p.proj or {}
+        row["Proj wOBA"] = (pj.get("bat") or {}).get("wOBA")
+        row["Proj FIP"] = (pj.get("pit") or {}).get("FIP")
         row["Speed"] = p.speed
         rows.append(row)
     return pd.DataFrame(rows)
@@ -61,6 +64,8 @@ class PlayerDialog(QDialog):
                       " Ratings use the current Assumptions tab settings.")
         note.setWordWrap(True)
         lay.addWidget(note)
+        hitter = bool(p.batting or p.mle_bat or (p.proj or {}).get("bat"))
+        pitcher = bool(p.pitching or p.mle_pit or (p.proj or {}).get("pit"))
         if p.batting:
             rows = []
             for key, lab in (("all", "Overall"), ("vL", "vs LHP"), ("vR", "vs RHP")):
@@ -69,6 +74,7 @@ class PlayerDialog(QDialog):
             t = DataTable()
             t.set_df(pd.DataFrame(rows))
             tabs.addTab(t, "Batting")
+        if hitter:
             d = R.describe_batter(pid)
             t2 = DataTable()
             t2.set_df(pd.DataFrame([{"Rating": k, "Value": v} for k, v in d.items()]))
@@ -85,6 +91,7 @@ class PlayerDialog(QDialog):
             t = DataTable()
             t.set_df(pd.DataFrame(rows).drop(columns=["IPs"], errors="ignore"))
             tabs.addTab(t, "Pitching")
+        if pitcher:
             d = R.describe_pitcher(pid)
             t2 = DataTable()
             t2.set_df(pd.DataFrame([{"Rating": k, "Value": v} for k, v in d.items()]))
@@ -100,6 +107,9 @@ class PlayerDialog(QDialog):
                                                   "barrel": "Barrel", "n": "BBE"})
             t.set_df(df)
             tabs.addTab(t, "Statcast")
+        extra = projection_rows(p, lg)
+        if extra is not None:
+            tabs.addTab(extra, "Projection && minors")
         if p.fielding:
             rows = []
             for pos, f in sorted(p.fielding.items(), key=lambda kv: -kv[1].get("inn", 0)):
@@ -110,3 +120,43 @@ class PlayerDialog(QDialog):
             t = DataTable()
             t.set_df(pd.DataFrame(rows))
             tabs.addTab(t, "Fielding")
+
+
+def projection_rows(p, lg):
+    """Widget comparing MLB stats, translated minor-league stats and the imported projection (or None)."""
+    proj = p.proj or {}
+    if not (proj.get("bat") or proj.get("pit") or p.mle_bat or p.mle_pit):
+        return None
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    w = QWidget()
+    v = QVBoxLayout(w)
+    sysname = proj.get("system", "")
+    for kind, mlb, mle in (("bat", p.batting.get("all"), p.mle_bat), ("pit", p.pitching.get("all"), p.mle_pit)):
+        q = proj.get(kind)
+        if not (q or mle):
+            continue
+        rows = []
+        conv = (lambda c: batting_line(c)) if kind == "bat" else \
+            (lambda c: pitching_line(c, lg.lg.get("fip_const", 3.15)))
+        if mlb:
+            rows.append({"Source": "MLB stats (season-weighted)", **conv(mlb)})
+        if mle:
+            rows.append({"Source": "Minor leagues, MLB-equivalent (weighted)", **conv(mle)})
+        if q:
+            qq = dict(q)
+            if kind == "pit" and "IP" in qq:
+                qq["OUTS"] = qq["IP"] * 3     # projection IP are decimal innings
+            rows.append({"Source": f"Projection ({sysname})", **conv(qq)})
+        v.addWidget(QLabel(f"<b>{'Batting' if kind == 'bat' else 'Pitching'}</b>"))
+        t = DataTable(hidden=())
+        t.set_df(pd.DataFrame(rows).drop(columns=["IPs"], errors="ignore"))
+        v.addWidget(t)
+    info = p.mle_info or {}
+    if info:
+        txt = "; ".join(f"{'PA' if k == 'bat' else 'BF'} {', '.join(f'{lv}: {n:.0f}' for lv, n in sorted(d.items()))}"
+                        for k, d in info.items())
+        lab = QLabel("Raw minor-league playing time - " + txt)
+        lab.setWordWrap(True)
+        v.addWidget(lab)
+    v.addWidget(QLabel("How these are combined is set on the Assumptions tab (Talent source, minor-league weight)."))
+    return w
