@@ -227,6 +227,19 @@ def main():
             d["raw_history"]=score(x,[c[k]/c[nkey] for c in history],w)
             d["league_mean"]=score(x,[lg.lg["pa"][k]]*len(ids),w)
             data["rates"][k+"%"]=d
+        # Playing-time forecasts are evaluated even when a rostered player
+        # receives zero simulated or actual exposure; avoid survivorship filtering.
+        rostered=sorted(lg.roster_map())
+        if label=="bat":
+            rostered=[pid for pid in rostered if lg.players[pid].pos!="P" or lg.players[pid].pa>0]
+        else:
+            rostered=[pid for pid in rostered if lg.players[pid].is_pitcher or lg.players[pid].bf>0]
+        actual_time=[observed.get(pid,{}).get(nkey,0) for pid in rostered]
+        data["playing_time"]={"rostered":len(rostered),"observed_total":sum(actual_time),
+            "observed_league_fraction":sum(actual_time)/sum(c[nkey] for c in observed.values())}
+        for mode,r in results.items():
+            forecast_time=[r["players"][label].get(pid,{}).get(nkey,0)/REPS for pid in rostered]
+            data["playing_time"][mode]=score(actual_time,forecast_time)
         player_scores[label]=data
     league={k:{"observed":v,**{label:r["league"][k] for label,r in results.items()}}
             for k,v in obs.items() if v is not None and all(k in r["league"] for r in results.values())}
@@ -241,6 +254,7 @@ def main():
         "settings":{"baseline":base.to_dict(),"upgraded":new.to_dict()},
         "availability":{k:v["availability"] for k,v in results.items()},
         "league":league,"team_scores":team_scores,"teams":team_rows,"player_scores":player_scores}
+    report["method"] += "; rolling forecast calibration through 2025 and simulated availability" if forecast_mode else ""
     Path("holdout_2026.json").write_text(json.dumps(report,indent=2,allow_nan=False))
     print("HOLDOUT_RESULT="+json.dumps(report,allow_nan=False),flush=True)
 
