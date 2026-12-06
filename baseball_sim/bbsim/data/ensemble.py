@@ -73,6 +73,7 @@ def blend_lines(lines,kind,report):
     fields=set.intersection(*(set(c) for c in valid.values()))
     out={k:float(np.mean([c[k] for c in valid.values()])) for k in fields}
     out[nkey]=n
+    rates={}
     for key in OUTCOMES:
         vals={}
         for system,c in valid.items():
@@ -80,12 +81,12 @@ def blend_lines(lines,kind,report):
             num=c.get(key) if key!="BABIP" else c.get("H",0)-c.get("HR",0)
             if den>0 and num is not None:vals[system]=num/den
         rate=combine_rate(vals,report.get("models",{}).get(kind+"/"+key,{}))
-        if rate is not None:out[key]=rate
-    rates={k:out.get(k,0) for k in OUTCOMES[:4]}
+        rates[key]=rate if rate is not None else {"K":.22,"BB":.08,"HBP":.011,"HR":.03,"BABIP":.29}[key]
+    babip=rates.pop("BABIP")
     scale=max(1.,sum(rates.values())/.95)
     for k in rates:out[k]=n*rates[k]/scale
     bip=n-sum(out[k] for k in rates)
-    nh=bip*out.pop("BABIP",.29);out["H"]=nh+out["HR"]
+    nh=bip*babip;out["H"]=nh+out["HR"]
     if kind=="bat":
         out.update(AB=n-out["BB"]-out["HBP"],SF=0.,SH=0.,IBB=min(out.get("IBB",0),out["BB"]))
         x2=max(0.,out.get("2B",0));x3=max(0.,out.get("3B",0));den=max(1.,x2+x3,nh)
