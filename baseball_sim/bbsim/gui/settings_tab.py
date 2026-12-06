@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QWidget)
 
 from .. import paths
-from ..engine.settings import COMBINE_LABELS, PRESETS, SETTING_INFO, SimSettings, preset
+from ..engine.settings import COMBINE_LABELS, PRESETS, SETTING_INFO, SimSettings, preset, GUI_RECOMMENDED
 from .common import AppState
 
 GROUP_HELP = {
@@ -19,6 +19,7 @@ GROUP_HELP = {
     "Balls in play": "Where batted balls go and whether the defense converts them into outs.",
     "Context": "Game-state effects on outcomes.",
     "Rules & manager": "How games are run: rules, pitching changes, steals, rest days.",
+    "Score calibration": "Optional bounded action multipliers; train on earlier games and validate on later games.",
     "Logging": "What is recorded for every game.",
 }
 
@@ -32,9 +33,9 @@ class SettingsTab(QWidget):
         self.preset = QComboBox()
         self.preset.addItems(list(PRESETS))
         b_apply = QPushButton("Apply preset")
-        b_apply.clicked.connect(lambda: self.load_settings(preset(self.preset.currentText())))
+        b_apply.clicked.connect(self.apply_preset)
         b_reset = QPushButton("Reset defaults")
-        b_reset.clicked.connect(lambda: self.load_settings(SimSettings()))
+        b_reset.clicked.connect(app.use_gui_defaults)
         b_save = QPushButton("Save assumptions...")
         b_save.clicked.connect(self.save)
         b_load = QPushButton("Load assumptions...")
@@ -92,9 +93,20 @@ class SettingsTab(QWidget):
         v.addWidget(sc, 1)
         v.addWidget(self.summary)
         self._loading = False
-        self.load_settings(app.settings)
+        app.settings_changed.connect(self.sync_settings)
+        self.sync_settings()
+
+    def apply_preset(self):
+        if self.preset.currentText() == GUI_RECOMMENDED:
+            self.app.use_gui_defaults()
+        else:
+            self.load_settings(preset(self.preset.currentText()))
 
     def load_settings(self, s: SimSettings):
+        self.app.set_settings(s)
+
+    def sync_settings(self):
+        s = self.app.settings
         self._loading = True
         d = s.to_dict()
         for name, (kind, w) in self.widgets.items():
@@ -107,7 +119,7 @@ class SettingsTab(QWidget):
             else:
                 w.setValue(v)
         self._loading = False
-        self.changed()
+        self.summary.setText(self.app.default_description)
 
     def current(self) -> SimSettings:
         d = self.app.settings.to_dict()
@@ -127,8 +139,7 @@ class SettingsTab(QWidget):
             return
         s = self.current()
         self.app.set_settings(s)
-        diffs = [k for k, v in s.to_dict().items() if v != getattr(SimSettings(), k)]
-        self.summary.setText("Changed from defaults: " + (", ".join(diffs) if diffs else "none"))
+        self.summary.setText(self.app.default_description)
 
     def save(self):
         fn, _ = QFileDialog.getSaveFileName(self, "Save assumptions", str(paths.presets_dir() / "assumptions.json"),
