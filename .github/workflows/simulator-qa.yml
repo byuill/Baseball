@@ -2,7 +2,9 @@ name: Simulator QA
 on:
   push:
     branches:
+      - main
       - 'feature/simulator-quality-upgrade'
+      - 'feature/pixel-park-upgrade'
   pull_request:
     branches:
       - main
@@ -28,3 +30,5 @@ jobs:
       - run: python -m compileall -q bbsim tools tests
       - run: python -c "import PySide6.QtWidgets"
       - run: python -m pytest -q
+      - name: Pixel Park preview and rendering benchmark
+        run: python tools/retro_preview.py --strict --out /tmp/retro_previews
