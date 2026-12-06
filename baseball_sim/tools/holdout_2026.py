@@ -101,6 +101,7 @@ def frozen_league():
 
 def run(lg,s,label):
     all_metrics=[]; team_samples=defaultdict(list)
+    availability=[]
     accum={k:defaultdict(lambda:defaultdict(float)) for k in ("bat","pit")}
     for i,seed in enumerate(SEEDS):
         r=simulate_season(lg,s,seed=seed,schedule=lg.schedule)
@@ -110,12 +111,13 @@ def run(lg,s,label):
         assert b["H"]==b["1B"]+b["2B"]+b["3B"]+b["HR"]==p["H"]
         for k in ("K","BB","HBP","HR"): assert b[k]==p[k]
         all_metrics.append(metrics(b,p,len(lg.schedule),r["games"]))
+        availability.append(r.get("availability",{}))
         for team,v in r["standings"].items(): team_samples[team].append(v)
         for k in accum:
             for pid,c in r[k].items():
                 for stat,v in c.items(): accum[k][pid][stat]+=v
         print(f"{label} {i+1}/{REPS}: {len(r['games'])} games; R/team-game={all_metrics[-1]['R/team-game']:.4f}",flush=True)
-    return {"league":{k:{"mean":float(np.mean([m[k] for m in all_metrics])),
+    return {"availability":availability,"league":{k:{"mean":float(np.mean([m[k] for m in all_metrics])),
                            "sd":float(np.std([m[k] for m in all_metrics],ddof=1))}
                        for k in all_metrics[0] if all(m[k] is not None for m in all_metrics)},
             "teams":{team:{k:float(np.mean([r[k] for r in rows])) for k in ("W","RS","RA")}
@@ -154,9 +156,21 @@ def main():
         historical_exposure_calibration=False,pitcher_k_regression_scale=1.,
         pitcher_hrfb_weight=0.,steal_mult=1.,steal_success_logit=0.,advance_aggression=1.)
     new=SimSettings(talent_source="stats",use_minors=False,historical_deployment=False)
+    forecast_mode=os.getenv("HOLDOUT_FORECAST","0")=="1"
+    forecast_report=None
+    projected_lg=lg
+    if forecast_mode:
+        from copy import deepcopy
+        from bbsim.data.forecast import attach_forecasts
+        projected_lg=deepcopy(lg)
+        forecast_report=attach_forecasts(projected_lg,YEAR)
+        projected_lg.save("holdout_forecast_input_2026.json.gz")
+        base=new
+        new=new.copy(talent_source="projections",projected_playing_time=True,
+                     stochastic_availability=True)
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(max_workers=2) as ex:
-        jobs={"baseline":ex.submit(run,lg,base,"baseline"),"upgraded":ex.submit(run,lg,new,"upgraded")}
+        jobs={"baseline":ex.submit(run,lg,base,"baseline"),"upgraded":ex.submit(run,projected_lg,new,"upgraded")}
         results={k:f.result() for k,f in jobs.items()}
     Path("holdout_predictions_2026.json").write_text(json.dumps(results,allow_nan=False))
     # Outcomes only enter the scoring stage, after both forecasts are complete.
@@ -217,6 +231,7 @@ def main():
     league={k:{"observed":v,**{label:r["league"][k] for label,r in results.items()}}
             for k,v in obs.items() if v is not None and all(k in r["league"] for r in results.values())}
     report={"year":YEAR,"cutoff":CUTOFF,"training":list(TRAIN),"weights":list(WEIGHTS),
+        "forecast_mode":forecast_mode,"forecast_calibration":forecast_report,
         "method":"chronological-input holdout; 2026-tuned model settings; realized schedule; frozen 40-man snapshot",
         "input_sha256":digest,"reps_per_model":REPS,"seeds":SEEDS,"games_per_rep":len(act),
         "roster_coverage":{"ambiguous_excluded":len(lg.meta["ambiguous_roster_ids_excluded"]),"teams":len(snapshot),"40man_players":sum(len(v) for v in snapshot.values()),
@@ -224,6 +239,7 @@ def main():
                            "ratings_players":len(lg.players),"bat_profiles":sum(bool(p.bb_bat) for p in lg.players.values()),
                            "pit_profiles":sum(bool(p.bb_pit) for p in lg.players.values())},
         "settings":{"baseline":base.to_dict(),"upgraded":new.to_dict()},
+        "availability":{k:v["availability"] for k,v in results.items()},
         "league":league,"team_scores":team_scores,"teams":team_rows,"player_scores":player_scores}
     Path("holdout_2026.json").write_text(json.dumps(report,indent=2,allow_nan=False))
     print("HOLDOUT_RESULT="+json.dumps(report,allow_nan=False),flush=True)
