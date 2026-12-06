@@ -18,6 +18,7 @@ from typing import Optional
 from ..model.constants import (REG_BAT, REG_PIT, REG_ERR_CH, OUT_OF_POS_PENALTY, DEFAULT_LEAGUE)
 from ..model.league import League
 from ..data.projections import projected_rates_bat, projected_rates_pit
+from ..data.fangraphs_advanced import discipline_prior
 from ..model.player import Player
 from .settings import SimSettings
 
@@ -216,6 +217,7 @@ class Ratings:
         overall = {}
         for i, e in enumerate(STAT4):
             prior = self._prior(lgh[i], REPL_BAT[e], n)
+            prior = discipline_prior(p, "bat", e, prior, adj.get(e, 1.0), s.fg_discipline_weight)
             overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, REG_BAT[e])
         bip = c.get("AB", 0) - c.get("K", 0) - c.get("HR", 0) + c.get("SF", 0)
         hits = c.get("H", 0) - c.get("HR", 0)
@@ -324,6 +326,7 @@ class Ratings:
         overall = {}
         for i, e in enumerate(STAT4):
             prior = self._prior(lgp[i], REPL_PIT[e], n)
+            prior = discipline_prior(p, "pit", e, prior, adj.get(e, 1.0), s.fg_discipline_weight)
             overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, REG_PIT[e])
         bip = c.get("AB", 0) - c.get("K", 0) - c.get("HR", 0) + c.get("SF", 0)
         hits = c.get("H", 0) - c.get("HR", 0)
