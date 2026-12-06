@@ -399,16 +399,27 @@ class Game:
             bat.idx = (bat.idx + 1) % len(bat.order)
         bat.lob = getattr(bat, "lob", 0) + sum(1 for b in bases if b)
 
+    def context_probability(self, action, p, bat, outs, speed=0., arm=0., hard=False):
+        if not self.s.contextual_actions:
+            return p
+        from .context_model import correction
+        report=self.R.league.meta.get("context_model",{})
+        if report.get("format")!="bbsim-context-1" or report.get("through",self.R.league.season)>=self.R.league.season:
+            return p
+        return correction(report,action,p,outs=outs,inning=self.inning,
+                          margin=self.lead_of(bat),speed=speed,arm=arm,hard=hard)
+
     def steal(self, bat: TeamGame, fld: TeamGame, bases, outs, c_adj):
         rnd = self.rnd
         diff = self.lead_of(bat)
         ctx = 0.45 if (diff <= -4 or diff >= 5) else 1.0
         if bases[0] and not bases[1]:
             r = self.R.bat(bases[0][0])
-            if rnd() < r.sb_att / STEAL_PA * self.s.steal_mult * ctx:
+            if rnd() < self.context_probability('steal_attempt', min(1.,r.sb_att / STEAL_PA * self.s.steal_mult * ctx), bat, outs, self.speed_f(bases[0][0]), c_adj):
                 succ = min(max(odds_adjust(r.sb_succ + c_adj, self.s.steal_success_logit), 0.35), 0.97)
                 runner = bases[0]
                 bases[0] = None
+                succ = self.context_probability('steal_success',succ,bat,outs,self.speed_f(runner[0]),c_adj)
                 if rnd() < succ:
                     bases[1] = runner
                     bat.bat_lines[runner[0]]["SB"] += 1
@@ -421,10 +432,11 @@ class Game:
                     self.note(f"{self.name(runner[0])} caught stealing 2nd")
         elif bases[1] and not bases[2] and outs < 2:
             r = self.R.bat(bases[1][0])
-            if rnd() < r.sb_att / STEAL_PA * 0.12 * self.s.steal_mult * ctx:
+            if rnd() < self.context_probability('steal_attempt', min(1.,r.sb_att / STEAL_PA * 0.12 * self.s.steal_mult * ctx), bat, outs, self.speed_f(bases[1][0]), c_adj):
                 succ = min(max(odds_adjust(r.sb_succ + c_adj - 0.03, self.s.steal_success_logit), 0.35), 0.97)
                 runner = bases[1]
                 bases[1] = None
+                succ = self.context_probability('steal_success',succ,bat,outs,self.speed_f(runner[0]),c_adj)
                 if rnd() < succ:
                     bases[2] = runner
                     bat.bat_lines[runner[0]]["SB"] += 1
@@ -702,6 +714,7 @@ class Game:
             if self.s.action_calibration:
                 pdp *= min(1.3,max(.7,self.s.action_dp))
             pdp = min(max(pdp, 0.12), 0.75)
+            pdp = self.context_probability('double_play',pdp,bat,outs,self.speed_f(batter),hard=hard)
             if rnd() < pdp:
                 bl["GIDP"] += 1
                 bases[0] = None
@@ -803,7 +816,7 @@ class Game:
                 p = 0.35 + (0.22 if two_out else 0.0) + 0.08 * self.speed_f(r1[0]) - 0.05 * arm
                 if of == "CF":
                     p += 0.05
-                if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
+                if rnd() < self.context_probability('advance',min(max(p * self.s.advance_aggression, 0.0), 1.0),bat,outs,self.speed_f(r1[0]),arm):
                     if rnd() < max(0.02, 0.05 + 0.02 * arm):
                         extra_outs += 1
                         self.note(f"{self.name(r1[0])} thrown out at home")
@@ -822,7 +835,7 @@ class Game:
         if r2:
             p = {"LF": 0.48, "CF": 0.58, "RF": 0.52}.get(of, 0.52) + (0.25 if two_out else 0.0)
             p += 0.07 * self.speed_f(r2[0]) - 0.05 * arm
-            if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
+            if rnd() < self.context_probability('advance',min(max(p * self.s.advance_aggression, 0.0), 1.0),bat,outs,self.speed_f(r2[0]),arm):
                 if rnd() < max(0.02, 0.05 + 0.025 * arm - 0.015 * self.speed_f(r2[0])):
                     extra_outs += 1
                     self.note(f"{self.name(r2[0])} thrown out at home")
@@ -835,7 +848,7 @@ class Game:
             if new3 is None and not extra_outs:
                 p = {"LF": 0.15, "CF": 0.30, "RF": 0.42}.get(of, 0.28) + (0.06 if two_out else 0.0)
                 p += 0.07 * self.speed_f(r1[0]) - 0.05 * arm
-                if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
+                if rnd() < self.context_probability('advance',min(max(p * self.s.advance_aggression, 0.0), 1.0),bat,outs,self.speed_f(r1[0]),arm):
                     if rnd() < max(0.01, 0.035 + 0.02 * arm):
                         extra_outs += 1
                         self.note(f"{self.name(r1[0])} thrown out at third")
