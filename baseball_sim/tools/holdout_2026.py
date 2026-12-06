@@ -49,7 +49,9 @@ def final_games(raw, idmap):
             continue
         a,h=g["teams"]["away"],g["teams"]["home"]
         if "score" not in a or "score" not in h or a["score"]==h["score"]:
-            raise ValueError("Final game missing valid score")
+            # An administratively final/cancelled/tied entry is not a completed
+            # scored regular-season game. Exclude, never invent a score.
+            continue
         away,home=idmap[a["team"]["id"]],idmap[h["team"]["id"]]
         out[g["gamePk"]]={"away":away,"home":home,"away_runs":a["score"],"home_runs":h["score"],
             "winner":home if h["score"]>a["score"] else away,"tie":False,"innings":9}
@@ -127,13 +129,21 @@ def main():
     raw=sources.schedule(YEAR)
     idmap={t.id:t.abbr for t in lg.teams.values()}
     # Schedule only: discard outcomes and personnel before giving it to engine.
+    # Score presence and non-tie are used only to identify completed fixtures,
+    # as in the earlier retrospective test; the engine receives no scores.
+    def completed(g):
+        if g.get("gameType")!="R" or g.get("status",{}).get("abstractGameState")!="Final":
+            return False
+        a,h=g["teams"]["away"],g["teams"]["home"]
+        return "score" in a and "score" in h and a["score"]!=h["score"]
     fixtures=[{k:g[k] for k in ("gameType","gamePk","officialDate","gameDate","venue","teams","status")
-               if k in g} for g in raw if g.get("gameType")=="R" and g.get("status",{}).get("abstractGameState")=="Final"]
+               if k in g} for g in raw if completed(g)]
+    print(f"Completed scored fixture records: {len(fixtures)}",flush=True)
     for g in fixtures:
         g["teams"]={side:{"team":{"id":g["teams"][side]["team"]["id"]}} for side in ("away","home")}
         g["status"]={"detailedState":"Final"}
     lg.schedule=build_schedule(fixtures,idmap,lg)
-    assert 2400<=len(lg.schedule)<=2435 and len({g["pk"] for g in lg.schedule})==len(lg.schedule)
+    assert len(lg.schedule)==2429 and len({g["pk"] for g in lg.schedule})==len(lg.schedule)
     assert all(set(g)=={"date","away","home","park","pk"} for g in lg.schedule)
     lg.season=YEAR
     lg.name="2026 holdout from 2025-12-31 rosters and 2023–2025 stats"
@@ -144,7 +154,11 @@ def main():
         historical_exposure_calibration=False,pitcher_k_regression_scale=1.,
         pitcher_hrfb_weight=0.,steal_mult=1.,steal_success_logit=0.,advance_aggression=1.)
     new=SimSettings(talent_source="stats",use_minors=False,historical_deployment=False)
-    results={"baseline":run(lg,base,"baseline"),"upgraded":run(lg,new,"upgraded")}
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=2) as ex:
+        jobs={"baseline":ex.submit(run,lg,base,"baseline"),"upgraded":ex.submit(run,lg,new,"upgraded")}
+        results={k:f.result() for k,f in jobs.items()}
+    Path("holdout_predictions_2026.json").write_text(json.dumps(results,allow_nan=False))
     # Outcomes only enter the scoring stage, after both forecasts are complete.
     actual=final_games(raw,idmap)
     assert set(actual)=={g["pk"] for g in lg.schedule}
