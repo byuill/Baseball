@@ -103,7 +103,7 @@ def fit_priors(rows, kind):
     """Fit weighted logit ridge; evaluate exact leave-one-out predictions.
 
     Only models outperforming the leave-one-out league intercept are accepted.
-    Compare optional pitch-quality model on the same complete-case sample.
+    Optional pitch-quality features require adequate complete-case coverage.
     """
     out = {pid: {} for pid in rows}
     diagnostics = {}
@@ -187,11 +187,55 @@ def discipline_prior(player, kind, outcome, base, divisor, weight):
     return (1 - w) * base + w * neutral
 
 
+def evaluate_next_season(train, holdout, kind):
+    """Compare forecast K/BB rates on a strictly later, untouched season.
+
+    The blend grid is diagnostic; do not choose a final production weight
+    using the same holdout on which performance is reported.
+    """
+    priors, models = fit_priors(train, kind)
+    result = {"training_models": models, "outcomes": {}}
+    for outcome, k in (("K", 60 if kind == "bat" else 70),
+                       ("BB", 120 if kind == "bat" else 170)):
+        eligible = [(pid, row) for pid, row in train.items()
+                    if outcome in row["metrics"] and pid in holdout
+                    and outcome in holdout[pid]["metrics"] and outcome in priors[pid]]
+        if not eligible:
+            result["outcomes"][outcome] = {"players": 0}
+            continue
+        # Historical league rate uses training rows only.
+        observed = [row for row in train.values() if outcome in row["metrics"]]
+        lg = sum(row["n"] * row["metrics"][outcome] for row in observed) / sum(row["n"] for row in observed)
+        forecasts = {}
+        total_n = sum(holdout[pid]["n"] for pid, _ in eligible)
+        for alpha in (0., .25, .5, .75, 1.):
+            squared = logloss = 0.
+            for pid, row in eligible:
+                n = row["n"]
+                w = alpha * n / (n + 150)
+                prior = (1 - w) * lg + w * priors[pid][outcome]
+                prediction = (n * row["metrics"][outcome] + k * prior) / (n + k)
+                prediction = min(max(prediction, 1e-6), 1 - 1e-6)
+                future = holdout[pid]
+                y = future["metrics"][outcome]
+                exposure = future["n"]
+                squared += exposure * (prediction - y)**2
+                logloss -= exposure * (y * math.log(prediction) + (1 - y) * math.log1p(-prediction))
+            forecasts[str(alpha)] = {"rmse": math.sqrt(squared / total_n),
+                                     "log_loss": logloss / total_n}
+        result["outcomes"][outcome] = {"players": len(eligible), "holdout_pa_bf": total_n,
+                                       "weight_grid": forecasts}
+    return result
+
+
 def main():
     import json
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--league", required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--league")
+    parser.add_argument("--output")
+    parser.add_argument("--holdout-season", type=int)
+    parser.add_argument("--holdout-bat")
+    parser.add_argument("--holdout-pit")
     parser.add_argument("--season", required=True, type=int)
     parser.add_argument("--bat")
     parser.add_argument("--pit")
@@ -199,6 +243,27 @@ def main():
     args = parser.parse_args()
     if not (args.bat or args.pit):
         parser.error("provide --bat and/or --pit")
+    if args.holdout_season is not None:
+        if args.holdout_season <= args.season:
+            parser.error("holdout season must be later than training season")
+        if not (args.holdout_bat or args.holdout_pit):
+            parser.error("provide holdout batting and/or pitching CSV")
+        for kind in ("bat", "pit"):
+            path, future_path = getattr(args, kind), getattr(args, "holdout_" + kind)
+            if not future_path:
+                continue
+            if not path:
+                parser.error("a holdout CSV requires its matching training CSV")
+            if Path(path).resolve() == Path(future_path).resolve():
+                parser.error("training and holdout must be separate files")
+            train, _ = read_rows(path, kind, args.season, args.crosswalk)
+            holdout, _ = read_rows(future_path, kind, args.holdout_season, args.crosswalk)
+            print(json.dumps({"kind": kind, "training_season": args.season,
+                              "holdout_season": args.holdout_season,
+                              **evaluate_next_season(train, holdout, kind)}, indent=2))
+        return
+    if not args.league or not args.output:
+        parser.error("--league and --output are required for league enrichment")
     if Path(args.league).resolve() == Path(args.output).resolve():
         parser.error("use a new output league path")
     league = League.load(args.league)
