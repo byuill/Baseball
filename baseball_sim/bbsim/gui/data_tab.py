@@ -5,7 +5,7 @@ import datetime as dt
 from pathlib import Path
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QProgressBar, QPushButton,
+                               QHBoxLayout, QLabel, QListWidget, QPlainTextEdit, QProgressBar, QPushButton, QInputDialog,
                                QSpinBox, QVBoxLayout, QWidget)
 
 from .. import paths
@@ -144,6 +144,9 @@ class DataTab(QWidget):
         r3 = QHBoxLayout()
         b_min = QPushButton("Attach minor-league stats (download if needed)")
         r3.addWidget(b_min)
+        self.b_forecast = QPushButton("Generate historical forecasts...")
+        self.b_forecast.clicked.connect(self.generate_forecasts)
+        r3.addWidget(self.b_forecast)
         r3.addStretch()
         pv.addLayout(r3)
         self.proj_label = QLabel()
@@ -218,7 +221,7 @@ class DataTab(QWidget):
                  f"{', ' + str(v['added']) + ' added' if v.get('added') else ''}, {v.get('imported', '')})"
                  for k, v in pm.items()]
         self.proj_label.setText(
-            "Projections - " + ("; ".join(parts) if parts else "none imported") + ".  Minor leagues - " +
+            "Projections - " + ("; ".join(parts) if parts else ("historical forecasts generated" if lg.meta.get("historical_forecast") else "none imported")) + ".  Minor leagues - " +
             (f"{mm['players']} players with translated stats ({', '.join(map(str, mm['seasons']))})" if mm
              else "not attached") + ".  Use them via Assumptions > Talent source.")
         n_syn = sum(1 for p in lg.players.values() if p.synthetic)
@@ -296,6 +299,35 @@ class DataTab(QWidget):
             attach_minors(lg, sw, log=log, download=True, refresh=self.refresh.isChecked())
         self._league_job(fn, "Minor-league translation")
 
+    def generate_forecasts(self):
+        lg = self.app.league
+        if lg is None:
+            error_box(self,"No league","Load a historical league first.")
+            return
+        if not lg.meta.get("stats_seasons") or any(p.synthetic for p in lg.players.values()):
+            error_box(self,"Historical MLB league required","Use an MLB league with recorded historical stats seasons.")
+            return
+        latest = max(lg.meta["stats_seasons"])
+        target, ok = QInputDialog.getInt(self,"Forecast target",
+            "Target season (must follow the latest statistical input). If the existing schedule is for another year, it will be removed from the new league.",
+            latest+1,latest+1,latest+1)
+        if not ok:return
+        from copy import deepcopy
+        work = deepcopy(lg)
+        if work.season != target:
+            work.schedule = []
+            work.meta["schedule_season"] = None
+        work.season = target
+        work.name = f"{target} historical forecast"
+        def job(log,progress,cancelled):
+            from ..data.forecast import attach_forecasts
+            log(f"Calibrating historical player forecasts for {target}...")
+            report = attach_forecasts(work,target)
+            if cancelled():return None
+            log(f"Forecasts generated: {report['bat']['players']} batting and {report['pit']['players']} pitching records. Save the new league.")
+            return (work,None)
+        self._run(job)
+
     def _stats_seasons(self):
         out = [(s, sp.value()) for cb, sp, s in self.stat_boxes if cb.isChecked()]
         return [s for s, _ in out], [w for _, w in out]
@@ -342,7 +374,7 @@ class DataTab(QWidget):
         self.worker.start()
 
     def set_busy(self, busy):
-        for b in (self.b_dl, self.b_build, self.b_both):
+        for b in (self.b_dl, self.b_build, self.b_both, self.b_forecast):
             b.setEnabled(not busy)
         self.b_cancel.setEnabled(busy)
 
