@@ -325,7 +325,7 @@ class DataTab(QWidget):
             report = attach_forecasts(work,target)
             if cancelled():return None
             log(f"Forecasts generated: {report['bat']['players']} batting and {report['pit']['players']} pitching records. Save the new league.")
-            return (work,None)
+            return ("forecast",work,lg)
         self._run(job)
 
     def _stats_seasons(self):
@@ -387,7 +387,15 @@ class DataTab(QWidget):
         self.set_busy(False)
         self.refresh_status()
         self.refresh_files()
-        if res and res[0] == "modified":
+        if res and res[0] == "forecast":
+            _, work, source = res
+            if self.app.league is not source:
+                self.say("Forecast result discarded: another league was loaded while training.")
+                return
+            self.app.set_league(work,None)
+            self.app.mark_roster_changed()
+            self.say("Forecast league loaded; save it to retain the new forecasts.")
+        elif res and res[0] == "modified":
             self.app.mark_roster_changed()
             self.refresh_label()
         elif res:
