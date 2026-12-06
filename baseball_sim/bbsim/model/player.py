@@ -46,6 +46,7 @@ class Player:
     mle_bat: dict = field(default_factory=dict)
     mle_pit: dict = field(default_factory=dict)
     mle_info: dict = field(default_factory=dict)    # raw PA/BF by "level season", for display
+    fg_advanced: dict = field(default_factory=dict)  # historical FanGraphs metrics and empirical priors
 
     # ------------------------------------------------------------------ helpers
     def to_dict(self) -> dict:
