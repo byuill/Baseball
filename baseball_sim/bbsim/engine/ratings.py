@@ -35,6 +35,61 @@ BLEND_PA = 300.0  # playing time at which the blended prior is halfway to league
 HR_FB_SHARE, HR_LD_SHARE, HR_HARD_SHARE = 0.78, 0.21, 0.98
 
 
+def odds_adjust(p, log_multiplier):
+    """Bounded binary odds shift, preserving the [0,1] support."""
+    p = min(max(p, 1e-9), 1-1e-9)
+    odds = p / (1-p) * math.exp(min(max(log_multiplier, -20), 20))
+    return odds / (1+odds)
+
+
+def center_split_k(rates, target, weights):
+    """Preserve the pooled pitcher K skill while retaining platoon odds ratios."""
+    total = sum(weights.values())
+    if total <= 0:
+        return rates
+    target = min(max(target, 1e-5), .75)
+    lo, hi = -12., 12.
+    for _ in range(35):
+        mid = (lo + hi)/2
+        avg = sum(weights[h]*odds_adjust(rates[h][0], mid) for h in rates)/total
+        if avg < target:
+            lo = mid
+        else:
+            hi = mid
+    out = {}
+    for h,v in rates.items():
+        k = odds_adjust(v[0], (lo+hi)/2)
+        scale = (1-k)/max(1-v[0], 1e-9)
+        out[h] = [k] + [x*scale for x in v[1:]]
+    return out
+
+
+def flyball_hr_prior(profile, counts, league_pa, league_fb, park_div=1.):
+    """HR/PA from fly-ball exposure and regressed HR conversion.
+
+    Statcast FB includes HR fly balls, unlike the engine's non-HR profile.
+    Use the same approximate HR fly-ball share in player and league terms.
+    Return None if the required exposure/profile is unavailable.
+    """
+    n = float(counts.get("BF", 0) or 0)
+    bbe = n - sum(counts.get(k, 0) for k in ("K", "BB", "HBP"))
+    sample = float(profile.get("n", 0) or 0)
+    fb = float(profile.get("fb", 0) or 0)
+    if n <= 0 or bbe <= 0 or sample <= 0 or not 0 < fb <= 1 or not 0 < league_fb <= 1:
+        return None
+    league_bbe = 1-sum(league_pa[:3])
+    if league_bbe <= 0:
+        return None
+    lg_fb = league_bbe*league_fb
+    # Regress fly-ball share using profile exposure, not BF.
+    f = (sample*fb+80*league_fb)/(sample+80)
+    exposure = bbe*f
+    league_conversion = min(.6, HR_FB_SHARE*league_pa[3]/lg_fb)
+    observed = HR_FB_SHARE*counts.get("HR",0)/max(park_div,1e-6)
+    conversion = (min(max(observed,0),exposure)+200*league_conversion)/(exposure+200)
+    return min(.2, max(.001, exposure/n*conversion/HR_FB_SHARE))
+
+
 class BatR:
     __slots__ = ("pid", "name", "bats", "pa", "babip", "x2", "x3", "types", "hard", "spray", "speed",
                  "sb_att", "sb_succ", "pos")
@@ -327,7 +382,15 @@ class Ratings:
         for i, e in enumerate(STAT4):
             prior = self._prior(lgp[i], REPL_PIT[e], n)
             prior = discipline_prior(p, "pit", e, prior, adj.get(e, 1.0), s.fg_discipline_weight)
-            overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, REG_PIT[e])
+            if e == "HR" and s.pitcher_hrfb_weight > 0:
+                fb_prior = flyball_hr_prior(p.bb_pit, c, self.lg_pa_all, self.lg["types"]["FB"], adj.get(e,1.0))
+                if fb_prior is not None:
+                    w = min(max(s.pitcher_hrfb_weight,0),1)
+                    # Keep the fly-ball estimate as an alternative talent
+                    # estimate, not additional HR observations.
+                    prior = (1-w)*prior + w*fb_prior
+            k = REG_PIT[e] * (max(0,s.pitcher_k_regression_scale) if e == "K" else 1)
+            overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, k)
         bip = c.get("AB", 0) - c.get("K", 0) - c.get("HR", 0) + c.get("SF", 0)
         hits = c.get("H", 0) - c.get("HR", 0)
         babip = self._shrink(hits / adj.get("BABIP", 1.0), max(bip, 0),
@@ -368,6 +431,9 @@ class Ratings:
                 vec = [v * 0.8 / tot for v in vec]
             r.pa[bh] = vec + [1 - sum(vec)]
             r.babip[bh] = min(max(bab, 0.15), 0.45)
+        if s.platoon_mode == "observed" and s.historical_exposure_calibration:
+            weights = {h: float((p.pitching.get("v"+h) or {}).get("BF",0) or 0) for h in "LR"}
+            r.pa = center_split_k(r.pa, overall["K"], weights)
         r.types, r.hard, r.spray = self._profile(p.bb_pit, c, REG_PIT)
         np_ = c.get("NP", 0)
         r.np_pa = (np_ + 200 * self.lg_np) / (n + 200) if np_ else self.lg_np
