@@ -1,0 +1,28 @@
+name: 2026 season validation
+on:
+  push:
+    branches: [analysis/2026-season-validation]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: '1'
+      VALIDATION_REPS: '10'
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy pandas requests
+      - run: python -m compileall -q bbsim tools
+      - run: python tools/validate_2026.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validation-2026
+          path: baseball_sim/validation_2026.json
