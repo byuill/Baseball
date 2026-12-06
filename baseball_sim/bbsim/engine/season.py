@@ -32,6 +32,14 @@ class TeamState:
         self.rot_idx = 0
         self.last_start = {}
         self.usage = defaultdict(list)  # pid -> [(day, pitches)]
+        self.games = 0
+        self.starts = defaultdict(int)
+        self.injured_until = {}
+        self.availability_day = None
+        self.availability_cache_key = None
+        self.availability_cache = None
+        self.injury_events = 0
+        self.emergency_uses = 0
 
 
 def pick_starter(team, lg: League, R: Ratings, s: SimSettings, state: Optional[TeamState], day: int,
@@ -163,6 +171,10 @@ class Simulator:
             validate_deployment(deployment, lg)
         else:
             deployment = None
+        if deployment is None and s.stochastic_availability and rest:
+            from .availability import availability_team
+            ta = availability_team(ta,lg,st_a,day,rng,s)
+            th = availability_team(th,lg,st_h,day,rng,s)
         sp_a = pick_starter(ta, lg, R, s, st_a, day, deployment["away"]["starter"] if deployment else away_sp)
         sp_h = pick_starter(th, lg, R, s, st_h, day, deployment["home"]["starter"] if deployment else home_sp)
         hand_a = R.pit(sp_a).throws
@@ -187,6 +199,10 @@ class Simulator:
         else:
             cfg_a = team_config(ta, lg, R, s, st_a, day, rng, hand_h, sp_a, rest)
             cfg_h = team_config(th, lg, R, s, st_h, day, rng, hand_a, sp_h, rest)
+        if deployment is None and rest and s.projected_playing_time:
+            from .availability import allocate_lineup
+            cfg_a["lineup"] = allocate_lineup(cfg_a["lineup"],ta,lg,st_a,rng,hand_h)
+            cfg_h["lineup"] = allocate_lineup(cfg_h["lineup"],th,lg,st_h,rng,hand_a)
         if park_id is None:
             park_id = th.venue_id
         park = self.park(park_id)
@@ -198,6 +214,10 @@ class Simulator:
         res = g.play()
         record_usage(st_a, res["pit"]["away"], sp_a, day)
         record_usage(st_h, res["pit"]["home"], sp_h, day)
+        if rest and s.projected_playing_time:
+            from .availability import record_starts
+            record_starts(st_a,cfg_a["lineup"])
+            record_starts(st_h,cfg_h["lineup"])
         return res
 
 
@@ -350,6 +370,8 @@ def simulate_season(league: League, settings: SimSettings, seed: Optional[int] =
     flags = playoff_flags(st, league, sim.rng)
     return {"mode": "season", "rep": rep, "seed": sim.seed, "games": games, "bat": bat_tot, "pit": pit_tot,
             "team_of": team_of, "fld_err": dict(fld_err), "standings": st, "flags": flags,
+            "availability": {"injuries": sum(v.injury_events for v in states.values()),
+                             "emergency_uses": sum(v.emergency_uses for v in states.values())},
             "lines": lines if keep_lines else None, "pbp": pbp, "batted_balls": bbs}
 
 
