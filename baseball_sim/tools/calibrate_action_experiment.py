@@ -68,8 +68,11 @@ def prepare(year,root):
         a,h=g["teams"]["away"],g["teams"]["home"]
         if "score" not in a or "score" not in h or a["score"]==h["score"]:continue
         pk=g["gamePk"]
-        if pk in observations:raise ValueError("Duplicate scored game")
-        observations[pk]=(idmap[a["team"]["id"]],idmap[h["team"]["id"]],a["score"],h["score"])
+        observed=(idmap[a["team"]["id"]],idmap[h["team"]["id"]],a["score"],h["score"])
+        if pk in observations:
+            if observations[pk]!=observed:raise ValueError("Conflicting duplicate scored game")
+            continue  # duplicate API entry, not another game
+        observations[pk]=observed
         fixtures.append({**{k:g[k] for k in ("gamePk","officialDate","gameDate","venue","gameType") if k in g},
                          "teams":{s:{"team":{"id":g["teams"][s]["team"]["id"]}} for s in ("away","home")},
                          "status":{"detailedState":"Final"}})
