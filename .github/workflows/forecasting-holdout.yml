@@ -1,0 +1,30 @@
+name: Forecasting holdout QA
+on:
+  push:
+    branches: [feature/forecasting-and-deployment]
+permissions:
+  contents: read
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUNBUFFERED: '1'
+      HOLDOUT_REPS: '10'
+      HOLDOUT_FORECAST: '1'
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy pandas requests
+      - run: python -m compileall -q bbsim tools
+      - run: python tools/holdout_2026.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forecasting-holdout
+          path: baseball_sim/holdout*2026.json*

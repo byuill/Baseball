@@ -32,6 +32,16 @@ class TeamState:
         self.rot_idx = 0
         self.last_start = {}
         self.usage = defaultdict(list)  # pid -> [(day, pitches)]
+        self.games = 0
+        self.starts = defaultdict(int)
+        self.pitch_starts = defaultdict(int)
+        self.pitch_bf = defaultdict(float)
+        self.injured_until = {}
+        self.availability_day = None
+        self.availability_cache_key = None
+        self.availability_cache = None
+        self.injury_events = 0
+        self.emergency_uses = 0
 
 
 def pick_starter(team, lg: League, R: Ratings, s: SimSettings, state: Optional[TeamState], day: int,
@@ -45,6 +55,19 @@ def pick_starter(team, lg: League, R: Ratings, s: SimSettings, state: Optional[T
         rot = sorted(pitchers, key=lambda p: -R.pit(p).stamina)[:5]
     if state is None:
         return rot[0]
+    if s.projected_playing_time:
+        # Additional healthy swingmen with projected starts can share the rotation.
+        pool=list(dict.fromkeys(rot+[pid for pid in team.roster if pid in lg.players
+            and lg.players[pid].is_pitcher and lg.players[pid].proj.get("pit",{}).get("GS",0)>=5]))
+        ready=[pid for pid in pool if day-state.last_start.get(pid,-1000000)>=5
+               and sum(n for d,n in state.usage.get(pid,[]) if day-d<=2)<30]
+        if ready:
+            def priority(pid):
+                q=lg.players[pid].proj.get("pit",{})
+                target=min(32.,max(1.,q.get("GS",26 if pid in rot else 6)))
+                due=(state.games+1)*target/162.-state.pitch_starts.get(pid,0)
+                return (due, day-state.last_start.get(pid,-1000000), -pid)
+            return max(ready,key=priority)
     if not s.bullpen_fatigue:
         pid = rot[state.rot_idx % len(rot)]
         state.rot_idx += 1
@@ -72,6 +95,12 @@ def available_bullpen(team, lg: League, s: SimSettings, state: Optional[TeamStat
                 and p not in pen and p != starter and p not in rot]
     closer = team.closer if team.closer in lg.players and team.closer != starter else None
     setup = [p for p in team.setup if p in pen]
+    if state is not None and s.projected_playing_time:
+        def priority(pid):
+            target=lg.players[pid].proj.get("pit",{}).get("BF",0)
+            if target<=0:return 0.
+            return (state.games+1)*target/162.-state.pitch_bf.get(pid,0)
+        pen.sort(key=priority,reverse=True)
     if state is None or not s.bullpen_fatigue:
         return pen, closer, setup
 
@@ -128,9 +157,11 @@ def record_usage(state: Optional[TeamState], game_side_pit: dict, starter: int, 
         return
     for pid, line in game_side_pit.items():
         state.usage[pid].append((day, line.get("NP", 0)))
+        state.pitch_bf[pid]+=line.get("BF",0)
         if len(state.usage[pid]) > 8:
             state.usage[pid] = state.usage[pid][-8:]
     state.last_start[starter] = day
+    state.pitch_starts[starter]+=1
 
 
 # --------------------------------------------------------------------------- core runner
@@ -163,6 +194,10 @@ class Simulator:
             validate_deployment(deployment, lg)
         else:
             deployment = None
+        if deployment is None and s.stochastic_availability and rest:
+            from .availability import availability_team
+            ta = availability_team(ta,lg,st_a,day,rng,s)
+            th = availability_team(th,lg,st_h,day,rng,s)
         sp_a = pick_starter(ta, lg, R, s, st_a, day, deployment["away"]["starter"] if deployment else away_sp)
         sp_h = pick_starter(th, lg, R, s, st_h, day, deployment["home"]["starter"] if deployment else home_sp)
         hand_a = R.pit(sp_a).throws
@@ -187,6 +222,10 @@ class Simulator:
         else:
             cfg_a = team_config(ta, lg, R, s, st_a, day, rng, hand_h, sp_a, rest)
             cfg_h = team_config(th, lg, R, s, st_h, day, rng, hand_a, sp_h, rest)
+        if deployment is None and rest and s.projected_playing_time:
+            from .availability import allocate_lineup
+            cfg_a["lineup"] = allocate_lineup(cfg_a["lineup"],ta,lg,st_a,rng,hand_h)
+            cfg_h["lineup"] = allocate_lineup(cfg_h["lineup"],th,lg,st_h,rng,hand_a)
         if park_id is None:
             park_id = th.venue_id
         park = self.park(park_id)
@@ -198,6 +237,10 @@ class Simulator:
         res = g.play()
         record_usage(st_a, res["pit"]["away"], sp_a, day)
         record_usage(st_h, res["pit"]["home"], sp_h, day)
+        if rest and s.projected_playing_time:
+            from .availability import record_starts
+            record_starts(st_a,cfg_a["lineup"])
+            record_starts(st_h,cfg_h["lineup"])
         return res
 
 
@@ -350,6 +393,8 @@ def simulate_season(league: League, settings: SimSettings, seed: Optional[int] =
     flags = playoff_flags(st, league, sim.rng)
     return {"mode": "season", "rep": rep, "seed": sim.seed, "games": games, "bat": bat_tot, "pit": pit_tot,
             "team_of": team_of, "fld_err": dict(fld_err), "standings": st, "flags": flags,
+            "availability": {"injuries": sum(v.injury_events for v in states.values()),
+                             "emergency_uses": sum(v.emergency_uses for v in states.values())},
             "lines": lines if keep_lines else None, "pbp": pbp, "batted_balls": bbs}
 
 
