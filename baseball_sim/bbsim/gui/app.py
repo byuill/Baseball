@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QMessageBox, QT
 
 from .. import __version__, paths
 from .common import AppState
+from .calibration_tab import CalibrationTab
 from .data_tab import DataTab
 from .lab_tab import LabTab
 from .parks_tab import ParksTab
@@ -35,10 +36,11 @@ class MainWindow(QMainWindow):
         self.results = ResultsTab(self.app)
         self.lab = LabTab(self.app)
         self.parks = ParksTab(self.app)
+        self.calibration = CalibrationTab(self.app)
         for w, name in ((self.data, "1. Data"), (self.teams, "2. Teams && lineups"), (self.players, "3. Players"),
                         (self.roster, "4. Roster editor"), (self.settings, "5. Assumptions"),
                         (self.sim, "6. Simulate"), (self.results, "7. Results"), (self.lab, "Matchup lab"),
-                        (self.parks, "Stadiums")):
+                        (self.parks, "Stadiums"), (self.calibration, "Score calibration")):
             self.tabs.addTab(w, name)
         self.setCentralWidget(self.tabs)
         self.status = QLabel()
