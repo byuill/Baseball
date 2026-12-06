@@ -9,7 +9,7 @@ from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QSortFilt
                             Signal)
 from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QMessageBox, QTableView, QWidget)
 
-from ..engine.settings import SimSettings
+from ..engine.settings import SimSettings, gui_defaults
 from ..model.league import League
 
 RATE_COLS = {"AVG", "OBP", "SLG", "OPS", "wOBA", "BABIP", "ISO", "real AVG", "real OBP", "real SLG",
@@ -29,7 +29,8 @@ class AppState(QObject):
         super().__init__()
         self.league: Optional[League] = None
         self.league_path = None
-        self.settings = SimSettings()
+        self.settings, self.default_description = gui_defaults()
+        self.automatic_defaults = True
         self.dirty = False
         self._ratings = None
 
@@ -38,14 +39,26 @@ class AppState(QObject):
         self.league_path = path
         self.dirty = False
         self._ratings = None
+        if self.automatic_defaults:
+            self.use_gui_defaults()
         self.league_changed.emit()
 
     def mark_roster_changed(self):
         self.dirty = True
         self._ratings = None
+        if self.automatic_defaults:
+            self.use_gui_defaults()
         self.roster_changed.emit()
 
+    def use_gui_defaults(self):
+        self.settings, self.default_description = gui_defaults(self.league)
+        self.automatic_defaults = True
+        self._ratings = None
+        self.settings_changed.emit()
+
     def set_settings(self, s: SimSettings):
+        self.automatic_defaults = False
+        self.default_description = "Custom assumptions (preserved when loading leagues)."
         self.settings = s
         self._ratings = None
         self.settings_changed.emit()
