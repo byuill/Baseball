@@ -140,7 +140,8 @@ def evaluate(samples,x,reps,cancelled=lambda:False):
         if cancelled():raise InterruptedError("Calibration cancelled")
         base,_=gui_defaults(sample.league)
         # The same projection/availability mode is used for baseline and candidates.
-        s=settings_for(base,x)
+        s=(base.copy(action_calibration=False,log_pbp=False,log_batted_balls=False,historical_deployment=False)
+           if np.array_equal(x,CENTER) else settings_for(base,x))
         draws=[];actions=[]
         for rep in range(reps):
             if cancelled():raise InterruptedError("Calibration cancelled")
@@ -178,6 +179,9 @@ def fit(train,valid,*,candidates=16,reps=3,seed=57,progress=lambda a,b,m:None,ca
     if not 8<=candidates<=200 or not 2<=reps<=50:raise ValueError("Candidates 8–200, replicates 2–50")
     if len(train)<2 or not valid or max(x.year for x in train)>=min(x.year for x in valid):
         raise ValueError("Chronological split required")
+    bases=[gui_defaults(sample.league)[0].to_dict() for sample in train+valid]
+    if any(b!=bases[0] for b in bases[1:]):
+        raise ValueError("Use the same recommended forecast/statistics mode for all samples")
     rng=np.random.default_rng(seed);points=[];scores=[]
     for i in range(candidates):
         if cancelled():raise InterruptedError("Calibration cancelled")
@@ -196,7 +200,7 @@ def fit(train,valid,*,candidates=16,reps=3,seed=57,progress=lambda a,b,m:None,ca
     return {"format":"bbsim-score-calibration-1","accepted":accepted,
             "weights":dict(zip(NAMES,map(float,points[best]))),
             "train_years":[x.year for x in train],"validation_years":[x.year for x in valid],
-            "candidates":candidates,"replicates":reps,"seed":seed,
+            "candidates":candidates,"replicates":reps,"seed":seed,"base_settings":bases[0],
             "train_baseline":scores[0],"train_candidate":scores[best],
             "validation_baseline":vb,"validation_candidate":vc,
             "candidate_trace":[{"weights":dict(zip(NAMES,map(float,p))),"loss":s["mean"]["loss"]} for p,s in zip(points,scores)]}
@@ -204,6 +208,7 @@ def fit(train,valid,*,candidates=16,reps=3,seed=57,progress=lambda a,b,m:None,ca
 def apply_report(base,report):
     if report.get("format")!="bbsim-score-calibration-1" or report.get("accepted") is not True:
         raise ValueError("Only a report that passed the validation gate can be applied")
+    if report.get("base_settings")!=base.to_dict():raise ValueError("Report was trained for a different base configuration")
     if set(report["weights"])!=set(NAMES):raise ValueError("Incorrect weights")
     x=np.array([report["weights"][k] for k in NAMES],float)
     if not np.all(np.isfinite(x)) or np.any(x<LOW) or np.any(x>HIGH):raise ValueError("Invalid learned weights")
