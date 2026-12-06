@@ -224,6 +224,9 @@ class Simulator:
             cfg_h = team_config(th, lg, R, s, st_h, day, rng, hand_a, sp_h, rest)
         if deployment is None and rest and s.projected_playing_time:
             from .availability import allocate_lineup
+            if s.quota_playing_time:
+                from .deployment_v2 import quota_lineup
+                allocate_lineup = quota_lineup
             cfg_a["lineup"] = allocate_lineup(cfg_a["lineup"],ta,lg,st_a,rng,hand_h)
             cfg_h["lineup"] = allocate_lineup(cfg_h["lineup"],th,lg,st_h,rng,hand_a)
         if park_id is None:
@@ -375,14 +378,50 @@ def simulate_season(league: League, settings: SimSettings, seed: Optional[int] =
     lines = {"bat": [], "pit": []}
     pbp, bbs = [], []
     n = len(sched)
+    # Keep club accounting independent of the player's most recent team.
+    club_bat, club_pit = {}, {}
+    moves = []
+    if settings.scenario_transactions:
+        if settings.historical_deployment and any(g.get("deployment") for g in sched):
+            raise ValueError("Do not mix hypothetical transactions and realized historical deployments")
+        moves = sorted(league.meta.get("scenario_moves", []), key=lambda m:m["date"])
+        dates = [g.get("date","") for g in sched]
+        if dates != sorted(dates) or any(not d for d in dates):
+            raise ValueError("Roster scenarios require a chronological dated schedule")
+        from datetime import date
+        for m in moves: date.fromisoformat(m["date"])
+    mi = 0
     for i, g in enumerate(sched):
         if cancel and cancel():
             break
         day = day_number(g.get("date", "")) or i
+        while mi < len(moves) and moves[mi]["date"] <= g.get("date",""):
+            from .deployment_v2 import apply_scenario_moves
+            when = moves[mi]["date"]; batch=[]
+            while mi < len(moves) and moves[mi]["date"] == when:
+                batch.append(moves[mi]);mi+=1
+            work,affected = apply_scenario_moves(sim.lg,batch)
+            # Keep frozen ratings and RNG; only roster selection changes.
+            # Carry pitching fatigue and injury state with a transferred player.
+            for m in batch:
+                a,b,pid=m.get("from"),m.get("to"),int(m["pid"])
+                if a in states and b in states:
+                    for key in ("usage","last_start","injured_until","pitch_starts","pitch_bf","starts"):
+                        old,new=getattr(states[a],key),getattr(states[b],key)
+                        if pid in old:new[pid]=old.pop(pid)
+            sim.lg=work
+            for abbr in affected:
+                states[abbr].availability_cache_key=None
         gid = f"R{rep}-G{i + 1}"
         res = sim.play(g["away"], g["home"], g.get("park"), day, g.get("date", ""), states, rest=True, game_id=gid, deployment=g.get("deployment"))
         games.append(summary_row(res, {"rep": rep, "game": i + 1}))
         _collect(res, bat_tot, pit_tot, team_of, fld_err, lines if keep_lines else None, rep, i + 1)
+        for side in ("away","home"):
+            abbr=res[side]
+            for kind,acc in (("bat",club_bat),("pit",club_pit)):
+                row=acc.setdefault(abbr,defaultdict(float))
+                for counts in res[kind][side].values():
+                    for k,v in counts.items():row[k]+=v
         if res["pbp"]:
             pbp.append((gid, res["away"], res["home"], res["pbp"]))
         if res["batted_balls"]:
@@ -391,8 +430,13 @@ def simulate_season(league: League, settings: SimSettings, seed: Optional[int] =
             progress(i + 1, n)
     st = standings_from_games(games, league)
     flags = playoff_flags(st, league, sim.rng)
+    for abbr,row in st.items():
+        if club_bat.get(abbr,{}).get("R",0)!=row["RS"] or club_pit.get(abbr,{}).get("R",0)!=row["RA"]:
+            raise RuntimeError(f"Club run accounting failed: {abbr}")
     return {"mode": "season", "rep": rep, "seed": sim.seed, "games": games, "bat": bat_tot, "pit": pit_tot,
             "team_of": team_of, "fld_err": dict(fld_err), "standings": st, "flags": flags,
+            "club_bat": {k:dict(v) for k,v in club_bat.items()},
+            "club_pit": {k:dict(v) for k,v in club_pit.items()}, "scenario_moves_applied":mi,
             "availability": {"injuries": sum(v.injury_events for v in states.values()),
                              "emergency_uses": sum(v.emergency_uses for v in states.values())},
             "lines": lines if keep_lines else None, "pbp": pbp, "batted_balls": bbs}

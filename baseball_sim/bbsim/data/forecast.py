@@ -96,6 +96,10 @@ def train(hist,births,kind,cutoff):
     """Tune on 2023–cutoff rolling folds, each age fit ends before its fold."""
     folds=[y for y in sorted(hist) if y<=cutoff and y>=cutoff-2
            and len(prior_years(hist,y))>=3 and y-1 in hist]
+    if len(folds)<2:
+        # The shortened 2020 season breaks the 2023 rolling window. Extend
+        # backwards, never forwards, to obtain sufficient eligible folds.
+        folds=[y for y in sorted(hist) if y<=cutoff and len(prior_years(hist,y))>=3 and y-1 in hist][-3:]
     if len(folds)<2: raise ValueError("need at least two chronological tuning folds")
     params={}
     for key in OUTCOMES:

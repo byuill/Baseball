@@ -1,0 +1,61 @@
+name: Rolling predictive benchmark
+on:
+  push:
+    branches: [feature/predictive-accuracy-v2]
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Frozen sample artifact workflow run ID
+        required: true
+        default: '47611114782'
+      reps:
+        description: Paired replicates per season
+        required: true
+        default: '10'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2023, 2024, 2025, 2026]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          name: calibration-sample-${{ matrix.year }}
+          run-id: ${{ inputs.source_run || '47611114782' }}
+          github-token: ${{ github.token }}
+          path: baseball_sim/calibration_data
+      - name: Paired rolling season
+        env:
+          YEAR: ${{ matrix.year }}
+          REPS: ${{ inputs.reps || '10' }}
+        run: |
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          from bbsim.engine.score_calibration import load_sample
+          from bbsim.engine.rolling_benchmark import benchmark
+          year=int(os.environ["YEAR"])
+          root=Path("calibration_data")
+          sample=load_sample(json.loads((root/f"sample_{year}.json").read_text()),root)
+          result=benchmark(sample,int(os.environ["REPS"]))
+          Path(f"benchmark_{year}.json").write_text(json.dumps(result,indent=2,allow_nan=False))
+          print("ROLLING_BENCHMARK="+json.dumps(result),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rolling-benchmark-${{ matrix.year }}
+          path: baseball_sim/benchmark_*.json

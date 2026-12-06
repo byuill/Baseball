@@ -1,0 +1,169 @@
+name: Historical action-weight calibration
+on:
+  push:
+    branches: [analysis/action-weight-calibration]
+permissions:
+  contents: read
+env:
+  PYTHONUNBUFFERED: '1'
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+jobs:
+  prepare:
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2023, 2024, 2025, 2026]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - run: python tools/calibrate_action_experiment.py prepare --year ${{ matrix.year }} --out calibration_data
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration-sample-${{ matrix.year }}
+          path: baseball_sim/calibration_data/
+  initial:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0,1,2,3,4,5,6,7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: calibration-sample-202[34]
+          merge-multiple: true
+          path: baseball_sim/calibration_data
+      - run: python tools/calibrate_action_experiment.py candidate --index ${{ matrix.index }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration-candidate-${{ matrix.index }}
+          path: baseball_sim/calibration_results/
+  surrogate:
+    needs: initial
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [8,9,10,11,12,13,14,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: calibration-sample-202[34]
+          merge-multiple: true
+          path: baseball_sim/calibration_data
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: calibration-candidate-[0-7]
+          merge-multiple: true
+          path: baseball_sim/prior
+      - run: python tools/calibrate_action_experiment.py candidate --index ${{ matrix.index }} --prior prior
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration-candidate-${{ matrix.index }}
+          path: baseball_sim/calibration_results/
+  select:
+    needs: surrogate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: calibration-candidate-*
+          merge-multiple: true
+          path: baseball_sim/candidates
+      - run: python tools/calibrate_action_experiment.py select --root candidates
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration-selection
+          path: baseball_sim/calibration_results/
+  evaluate:
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        year: [2025,2026]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          name: calibration-sample-${{ matrix.year }}
+          path: baseball_sim/calibration_data
+      - uses: actions/download-artifact@v4
+        with:
+          name: calibration-selection
+          path: baseball_sim/locked
+      - run: python tools/calibrate_action_experiment.py evaluate --year ${{ matrix.year }} --selection locked/selection.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration-evaluation-${{ matrix.year }}
+          path: baseball_sim/calibration_results/
+  report:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: baseball_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - uses: actions/download-artifact@v4
+        with:
+          name: calibration-selection
+          path: baseball_sim/locked
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: calibration-evaluation-*
+          merge-multiple: true
+          path: baseball_sim/evaluations
+      - run: python tools/calibrate_action_experiment.py report --selection locked/selection.json --root evaluations
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-calibration-report
+          path: baseball_sim/calibration_results/

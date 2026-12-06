@@ -175,32 +175,40 @@ def surrogate_candidate(points,losses,rng):
         if np.min(np.linalg.norm(np.asarray(points)-pool[i],axis=1))>.05:return pool[i]
     return pool[rank[0]]
 
-def fit(train,valid,*,candidates=16,reps=3,seed=57,progress=lambda a,b,m:None,cancelled=lambda:False):
+def fit(train,valid,*,candidates=16,reps=3,seed=57,progress=lambda a,b,m:None,cancelled=lambda:False,method='ridge'):
     if not 8<=candidates<=200 or not 2<=reps<=50:raise ValueError("Candidates 8–200, replicates 2–50")
     if len(train)<2 or not valid or max(x.year for x in train)>=min(x.year for x in valid):
         raise ValueError("Chronological split required")
     bases=[gui_defaults(sample.league)[0].to_dict() for sample in train+valid]
     if any(b!=bases[0] for b in bases[1:]):
         raise ValueError("Use the same recommended forecast/statistics mode for all samples")
-    rng=np.random.default_rng(seed);points=[];scores=[]
-    for i in range(candidates):
-        if cancelled():raise InterruptedError("Calibration cancelled")
-        x=CENTER.copy() if i==0 else (rng.uniform(LOW,HIGH) if i<max(7,candidates//2) else surrogate_candidate(points,[s["mean"]["loss"] for s in scores],rng))
-        progress(i,candidates+2,f"Training candidate {i+1}/{candidates}")
-        scores.append(evaluate(train,x,reps,cancelled));points.append(x)
-    best=min(range(len(scores)),key=lambda i:scores[i]["mean"]["loss"]+.025*float(np.sum(((points[i]-CENTER)/(HIGH-LOW))**2)))
-    progress(candidates,candidates+2,"Evaluating baseline on later seasons")
-    vb=evaluate(valid,CENTER,reps,cancelled)
-    progress(candidates+1,candidates+2,"Evaluating locked candidate on later seasons")
-    vc=evaluate(valid,points[best],reps,cancelled)
+    if method=="bayesian":
+        from .bayes_search import search
+        points,scores,best,final_reps=search(train,candidates,reps,seed,progress,cancelled,evaluate,CENTER,LOW,HIGH)
+        total=candidates+6
+    elif method=="ridge":
+        rng=np.random.default_rng(seed);points=[];scores=[]
+        for i in range(candidates):
+            if cancelled():raise InterruptedError("Calibration cancelled")
+            x=CENTER.copy() if i==0 else (rng.uniform(LOW,HIGH) if i<max(7,candidates//2) else surrogate_candidate(points,[s["mean"]["loss"] for s in scores],rng))
+            progress(i,candidates+2,f"Training candidate {i+1}/{candidates}")
+            scores.append(evaluate(train,x,reps,cancelled));points.append(x)
+        best=min(range(len(scores)),key=lambda i:scores[i]["mean"]["loss"]+.025*float(np.sum(((points[i]-CENTER)/(HIGH-LOW))**2)))
+        final_reps=reps
+        total=candidates+2
+    else:raise ValueError("Unknown optimization method")
+    progress(total-2,total,"Evaluating baseline on later seasons")
+    vb=evaluate(valid,CENTER,final_reps,cancelled)
+    progress(total-1,total,"Evaluating locked candidate on later seasons")
+    vc=evaluate(valid,points[best],final_reps,cancelled)
     a,b=vb["mean"],vc["mean"]
     accepted=bool(best!=0 and b["crps"]<a["crps"] and b["rmse"]<a["rmse"]
                   and b["action_error"]<=a["action_error"]*1.10+1e-6)
-    progress(candidates+2,candidates+2,"Calibration complete")
+    progress(total,total,"Calibration complete")
     return {"format":"bbsim-score-calibration-1","accepted":accepted,
             "weights":dict(zip(NAMES,map(float,points[best]))),
             "train_years":[x.year for x in train],"validation_years":[x.year for x in valid],
-            "candidates":candidates,"replicates":reps,"seed":seed,"base_settings":bases[0],
+            "candidates":candidates,"replicates":reps,"evaluation_replicates":final_reps,"method":method,"seed":seed,"base_settings":bases[0],
             "train_baseline":scores[0],"train_candidate":scores[best],
             "validation_baseline":vb,"validation_candidate":vc,
             "candidate_trace":[{"weights":dict(zip(NAMES,map(float,p))),"loss":s["mean"]["loss"]} for p,s in zip(points,scores)]}
@@ -219,8 +227,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manifest",required=True);p.add_argument("--output",required=True)
     p.add_argument("--candidates",type=int,default=16);p.add_argument("--reps",type=int,default=3)
+    p.add_argument("--method",choices=["ridge","bayesian"],default="bayesian")
     a=p.parse_args();train,valid=load_manifest(a.manifest)
-    report=fit(train,valid,candidates=a.candidates,reps=a.reps,progress=lambda i,n,m:print(m,flush=True))
+    report=fit(train,valid,candidates=a.candidates,reps=a.reps,method=a.method,progress=lambda i,n,m:print(m,flush=True))
     Path(a.output).write_text(json.dumps(report,indent=2,allow_nan=False))
     print("Validation gate:","PASS" if report["accepted"] else "FAIL (keep baseline)")
 if __name__=="__main__":main()
