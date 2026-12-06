@@ -269,7 +269,6 @@ def gui_defaults(league=None):
 
 PRESETS = {
     GUI_RECOMMENDED: {},
-    "Standard engine defaults (odds ratio, regressed, park & platoon)": {},
     "Classic Log5, raw stats": {"regression_scale": 0.0, "platoon_mode": "none", "neutralize_home_park": False,
                                 "bip_model": "player_babip"},
     "Simple average of batter & pitcher": {"pa_method": "average", "babip_method": "average",
@@ -289,6 +288,7 @@ PRESETS = {
     "Old-school rules (no ghost runner, starters go deep)": {"extra_inning_runner": False,
                                                              "starter_pitch_mult": 1.2,
                                                              "max_times_through": 0},
+    "Standard engine defaults (odds ratio, regressed, park & platoon)": {},
 }
 
 
