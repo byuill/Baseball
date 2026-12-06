@@ -235,7 +235,9 @@ class SimTab(QWidget):
             f"<b>Assumptions:</b> PA combine = {s.pa_method}, BABIP = {s.babip_method}, batted-ball = {s.bb_method}, "
             f"regression x{s.regression_scale}, platoon = {s.platoon_mode}, parks = "
             f"{'on' if s.park_effects else 'off'}, BIP model = {s.bip_model} (anchor {s.babip_anchor}), "
-            f"defense x{s.defense_weight}, HFA {s.home_field_adv}. (Edit on the Assumptions tab.)")
+            f"defense x{s.defense_weight}, HFA {s.home_field_adv}.<br>"
+            f"Talent = {s.talent_source}; projected usage = {s.projected_playing_time}; injuries = {s.stochastic_availability}; "
+            f"learned actions = {s.action_calibration}. {self.app.default_description} (Edit on the Assumptions tab.)")
 
     def add_row(self, away=None, home=None, park=None, games=10, label=""):
         lg = self.app.league
