@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import random
 import zlib
+import sys
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRect, Qt, QTimer, QUrl
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QListW
                                QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from .retro_font import PixelFont, ascii_upper, CW
+from . import retro_art as art
 
 # ----------------------------------------------------------------------------- geometry & palette
 W, H = 320, 224
@@ -131,94 +133,8 @@ def fence_at(dims: list, phi: float) -> float:
 
 
 # ----------------------------------------------------------------------------- background
-def render_field(dims: list, seed: int, variant: int = 0) -> QImage:
-    """The static ballpark (crowd, wall, grass, dirt, lines, bases) for one park."""
-    import numpy as np
-    rng = np.random.default_rng(seed * 10 + variant)
-    ys, xs = np.mgrid[0:H, 0:W].astype(np.float64)
-    wy = (HOME_SY - ys) / SY
-    k = 1.0 - wy / PERSP
-    wx = (xs - CX) / (SX * k)
-    r = np.hypot(wx, wy)
-    phi = np.degrees(np.arctan2(wx, wy))
-    ang = np.array([-45.0, -22.5, 0.0, 22.5, 45.0])
-    D = np.interp(np.clip(phi, -45, 45), ang, np.array(dims))
-    fair = np.abs(phi) <= 45.0
-    pole_y = min(dims[0], dims[4]) * math.cos(math.radians(45))
-    inside = (fair & (r <= D)) | (~fair & (wy <= pole_y))
-    img = np.zeros((H, W, 3), dtype=np.uint8)
-    # crowd: rows of seats with spectators
-    img[:] = DARK
-    seat_rows = (ys.astype(int) % 3) != 2
-    people = rng.random((H, W)) < 0.42
-    cidx = rng.integers(0, len(CROWD), (H, W))
-    pal = (np.array(CROWD, dtype=np.float64) * 0.78).astype(np.uint8)
-    mask = seat_rows & people
-    img[mask] = pal[cidx[mask]]
-    img[~seat_rows] = (40, 40, 64)
-    # grass with a diamond mowing pattern
-    chk = ((np.floor((wx + wy) / 26) + np.floor((wy - wx) / 26)) % 2) == 0
-    img[inside & chk] = GRASS_A
-    img[inside & ~chk] = GRASS_B
-    # warning track
-    img[inside & fair & (r > D - 15)] = TRACK
-    # infield dirt, infield grass, mound, home-plate circle
-    md = np.hypot(wx, wy - 59.0)
-    dirt = inside & (md <= 95.0) & (np.abs(phi) <= 50.0) & (wy > 0)
-    inner = (np.abs(wx) + np.abs(wy - 63.64)) <= 57.0
-    img[dirt & ~inner] = DIRT
-    img[inside & (md <= 9.5)] = DIRT
-    img[inside & (np.hypot(wx, wy) <= 13.0)] = DIRT
-    img[inside & (md <= 3.0)] = DIRT_D
-    # cut-outs around the bases
-    for bx, by in BASES[1:4]:
-        img[inside & (np.hypot(wx - bx, wy - by) <= 9.0)] = DIRT
-    bgra = np.zeros((H, W, 4), dtype=np.uint8)
-    bgra[..., 0], bgra[..., 1], bgra[..., 2], bgra[..., 3] = img[..., 2], img[..., 1], img[..., 0], 255
-    q = QImage(bgra.data, W, H, 4 * W, QImage.Format_RGB32).copy()
-    # vector details
-    p = QPainter(q)
-    _line_color(p, WHITE)
-    for sgn in (-1, 1):
-        d = fence_at(dims, 45 * sgn)
-        x1, y1 = proj(*ray(45 * sgn, d))
-        p.drawLine(QPointF(*proj(0, 0)), QPointF(x1, y1))
-    # wall
-    pts = [proj(*ray(a, fence_at(dims, a))) for a in range(-45, 46)]
-    poly = QPolygonF([QPointF(x, y) for x, y in pts] + [QPointF(x, y - WALL_PX) for x, y in reversed(pts)])
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(*WALL))
-    p.drawPolygon(poly)
-    _line_color(p, YELLOW)
-    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
-        p.drawLine(QPointF(xa, ya - WALL_PX), QPointF(xb, yb - WALL_PX))
-    for sgn in (-1, 1):
-        x, y = proj(*ray(45 * sgn, fence_at(dims, 45 * sgn)))
-        p.drawLine(QPointF(x, y), QPointF(x, y - WALL_PX - 12))
-    font = PixelFont()
-    for a in (-40, -21, 0, 21, 40):
-        d = fence_at(dims, a)
-        x, y = proj(*ray(a, d))
-        s = str(int(round(d)))
-        font.text(p, int(x - 8), int(y - WALL_PX + 1), s, WHITE)
-    # bases, plate, rubber, batter's boxes
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(*WHITE))
-    for bx, by in BASES[1:4]:
-        x, y = proj(bx, by)
-        p.drawRect(QRect(int(x) - 1, int(y) - 1, 3, 2))
-    x, y = proj(0, 0)
-    p.drawRect(QRect(int(x) - 1, int(y), 3, 1))
-    x, y = proj(0, 60.5)
-    p.drawRect(QRect(int(x) - 1, int(y), 3, 1))
-    _line_color(p, (235, 235, 220))
-    for sgn in (-1, 1):
-        x0, y0 = proj(sgn * 3.5, -3)
-        x1, y1 = proj(sgn * 7.5, 3)
-        p.setBrush(Qt.NoBrush)
-        p.drawRect(QRect(int(min(x0, x1)), int(min(y0, y1)), int(abs(x1 - x0)) + 1, int(abs(y1 - y0)) + 1))
-    p.end()
-    return q
+def render_field(dims: list, seed: int, variant: int = 0, park=None, night=False) -> QImage:
+    return art.stadium(dims, seed, variant, sys.modules[__name__], park, night)
 
 
 def _line_color(p: QPainter, rgb):
@@ -422,7 +338,7 @@ class Play:
     def _build_pitching(self):
         e = self.e
         self.pitcher_pid = e.get("pitcher")
-        start = (-170.0, 30.0) if self.rng.random() < 0.5 else (170.0, 30.0)
+        start = (-195.0, 95.0) if self.top else (195.0, 95.0)
         self.pitcher_walk = (0, 40, start, FIELD_POS["P"])
         self.banner = (4, "PITCHING CHANGE", CYAN, short_name(self.v.name(e.get("pitcher"))))
         self.length = 70
@@ -723,7 +639,7 @@ class Screen(QWidget):
     def __init__(self, viewer):
         super().__init__()
         self.v = viewer
-        self.setMinimumSize(W * 2, H * 2)
+        self.setMinimumSize(W, H)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setFocusPolicy(Qt.StrongFocus)
 
@@ -732,8 +648,10 @@ class Screen(QWidget):
         p.fillRect(self.rect(), QColor(0, 0, 0))
         fb = self.v.fb
         s = min(self.width() / W, self.height() / H)
-        if s >= 2:
-            s = math.floor(s)     # integer scale = crisp pixels
+        if self.v.pixel_scale:
+            s = self.v.pixel_scale
+        elif s >= 1:
+            s = math.floor(s)
         tw, th = int(W * s), int(H * s)
         x0, y0 = (self.width() - tw) // 2, (self.height() - th) // 2
         p.setRenderHint(QPainter.SmoothPixmapTransform, False)
@@ -764,7 +682,19 @@ class RetroViewer(QWidget):
         self.park_name = ascii_upper(park.name) if park is not None else "NEUTRAL PARK"
         self.dims = fence_dims(park)
         self.font = PixelFont()
-        self.bg = [render_field(self.dims, self.seed % 1000, k) for k in (0, 1)]
+        self.park = park
+        self.night = False
+        self.pixel_scale = 0
+        self._art_bgs = {}
+        self._art_defense = []
+        defense = {}
+        for e in self.events:
+            if e['type'] == 'half':
+                defense = dict(e.get('defense') or {})
+            if e['type'] == 'pitching':
+                defense = dict(defense, P=e.get('pitcher'))
+            self._art_defense.append(defense.copy())
+        self.bg = self._backgrounds(False)
         self.fb = QImage(W, H, QImage.Format_RGB32)
         self.all_pitches = True
         self.scanlines = True
@@ -782,6 +712,20 @@ class RetroViewer(QWidget):
         self.timer.setInterval(int(1000 / FPS))
         self.timer.timeout.connect(self.tick)
         self.jump(0)
+
+    def _backgrounds(self, night):
+        if night not in self._art_bgs:
+            self._art_bgs[night] = [render_field(self.dims, self.seed % 1000, k, self.park, night) for k in (0, 1)]
+        return self._art_bgs[night]
+
+    def _night_mode(self, on):
+        self.night = bool(on)
+        self.bg = self._backgrounds(self.night)
+        self.redraw()
+
+    def _scale_mode(self, _):
+        self.pixel_scale = self.scale_box.currentData()
+        self.screen.update()
 
     # ---------------------------------------------------------------- data
     def name(self, pid) -> str:
@@ -896,7 +840,24 @@ class RetroViewer(QWidget):
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.addWidget(self.screen, 1)
+        from PySide6.QtWidgets import QProgressBar
+        self.frame_progress = QProgressBar()
+        self.frame_progress.setTextVisible(True)
+        self.frame_progress.setFixedHeight(16)
+        lv.addWidget(self.frame_progress)
         lv.addLayout(ctl)
+        art_ctl = QHBoxLayout()
+        self.night_box = QCheckBox('Night game')
+        self.night_box.toggled.connect(self._night_mode)
+        self.scale_box = QComboBox()
+        for title, value in (('Fit', 0), ('1x', 1), ('2x', 2), ('3x', 3), ('4x', 4)):
+            self.scale_box.addItem(title, value)
+        self.scale_box.currentIndexChanged.connect(self._scale_mode)
+        art_ctl.addWidget(self.night_box)
+        art_ctl.addWidget(QLabel('Pixel scale'))
+        art_ctl.addWidget(self.scale_box)
+        art_ctl.addStretch(1)
+        lv.addLayout(art_ctl)
         sp = QSplitter()
         sp.addWidget(left)
         sp.addWidget(self.list)
@@ -991,6 +952,9 @@ class RetroViewer(QWidget):
 
     def redraw(self):
         self.render_frame(int(self.frame))
+        self.frame_progress.setRange(0, max(1, self.play.length - 1))
+        self.frame_progress.setValue(int(self.frame))
+        self.frame_progress.setFormat(f'Event {self.idx + 1}/{len(self.events)}  |  Frame %v/%m')
         self.screen.update()
 
     # ---------------------------------------------------------------- drawing
@@ -999,7 +963,10 @@ class RetroViewer(QWidget):
         cheering = (pl.e.get("res") == "HR" and f >= getattr(pl, "cheer_from", 10 ** 9)) or \
                    (pl.e["type"] == "final") or pl.scored_by(f) > 0
         p = QPainter(self.fb)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
         p.drawImage(0, 0, self.bg[(f // 4) % 2 if cheering else 0])
+        art.scoreboard(self, p, pl, f, sys.modules[__name__])
         self._draw_actors(p, pl, f)
         self._draw_fireworks(p, pl, f)
         self._draw_hud(p, pl, f)
@@ -1008,130 +975,11 @@ class RetroViewer(QWidget):
         p.end()
         return self.fb
 
-    def _sprite(self, p, x, y, jersey, pose="stand", frame=0, cap=None, small=False, pants=(232, 232, 232)):
-        """A tiny ballplayer whose feet are at (x, y)."""
-        x, y = int(round(x)), int(round(y))
-        cap = cap or jersey
-        c = lambda rgb: QColor(*rgb)  # noqa: E731
-        if small:
-            p.fillRect(x - 1, y - 6, 3, 1, c(cap))
-            p.fillRect(x - 1, y - 5, 3, 1, c(SKIN))
-            p.fillRect(x - 1, y - 4, 3, 2, c(jersey))
-            if pose == "run" and frame:
-                p.fillRect(x - 2, y - 2, 1, 2, c(pants))
-                p.fillRect(x + 1, y - 2, 1, 2, c(pants))
-            else:
-                p.fillRect(x - 1, y - 2, 1, 2, c(pants))
-                p.fillRect(x + 1, y - 2, 1, 2, c(pants))
-            return
-        if pose == "crouch":
-            p.fillRect(x - 2, y - 6, 5, 1, c(cap))
-            p.fillRect(x - 1, y - 5, 3, 1, c(SKIN))
-            p.fillRect(x - 2, y - 4, 5, 3, c(jersey))
-            p.fillRect(x - 2, y - 1, 2, 1, c(pants))
-            p.fillRect(x + 1, y - 1, 2, 1, c(pants))
-            return
-        p.fillRect(x - 1, y - 9, 3, 1, c(cap))
-        p.fillRect(x - 1, y - 8, 3, 2, c(SKIN))
-        p.fillRect(x - 1, y - 6, 3, 3, c(jersey))
-        if pose == "windup":
-            p.fillRect(x + 2, y - 10, 1, 3, c(jersey))
-            p.fillRect(x - 2, y - 6, 1, 2, c(jersey))
-        elif pose == "throw":
-            p.fillRect(x - 3, y - 7, 2, 1, c(jersey))
-            p.fillRect(x + 2, y - 6, 2, 1, c(jersey))
-        else:
-            p.fillRect(x - 2, y - 6, 1, 2, c(jersey))
-            p.fillRect(x + 2, y - 6, 1, 2, c(jersey))
-        if pose == "run":
-            if frame:
-                p.fillRect(x - 2, y - 3, 1, 3, c(pants))
-                p.fillRect(x + 1, y - 3, 1, 2, c(pants))
-            else:
-                p.fillRect(x - 1, y - 3, 1, 2, c(pants))
-                p.fillRect(x + 2, y - 3, 1, 3, c(pants))
-        else:
-            p.fillRect(x - 1, y - 3, 1, 3, c(pants))
-            p.fillRect(x + 1, y - 3, 1, 3, c(pants))
+    def _sprite(self, p, x, y, jersey, pose="stand", frame=0, cap=None, small=False, pants=art.PANTS):
+        art.draw_sprite(p, x, y, jersey, pose, frame, depth=9 if small else 15, pants=pants)
 
     def _draw_actors(self, p, pl, f):
-        items = []   # (depth, callable)
-        e = pl.e
-        on_field = e["type"] not in ("final",)
-        if on_field:
-            for pos in FIELD_POS:
-                if pos == "P":
-                    continue
-                (x, y), moving = pl.fielder_at(pos, f)
-                pose = "crouch" if pos == "C" and not moving else ("run" if moving else "stand")
-                items.append((y, ("f", x, y, pose, moving)))
-            # pitcher
-            if pl.pitcher_walk:
-                f0, f1, a, b = pl.pitcher_walk
-                t = min(max((f - f0) / (f1 - f0), 0.0), 1.0)
-                px, py = lerp(a[0], b[0], t), lerp(a[1], b[1], t)
-                items.append((py, ("f", px, py, "run" if t < 1 else "stand", t < 1)))
-            else:
-                (px, py), moving = pl.fielder_at("P", f)
-                pose = "stand"
-                for f_end, *_ in pl.pitches:
-                    ps = f_end - PITCH_F
-                    if ps <= f < ps + 6:
-                        pose = "windup"
-                    elif ps + 6 <= f < ps + 9:
-                        pose = "throw"
-                items.append((py, ("f", px, py, "run" if moving else pose, moving)))
-            items.append((UMPIRE[1], ("u", UMPIRE[0], UMPIRE[1])))
-        # batter at the plate
-        if pl.batter and f < pl.batter_until:
-            pid, side = pl.batter
-            bx = -5.0 if side == "R" else 5.0
-            swing = pl.swing_f is not None and pl.swing_f <= f < pl.swing_f + 5
-            items.append((0.5, ("b", bx, 0.0, side, swing)))
-        # runners
-        for pid, u, moving in pl.runners_at(f):
-            x, y = base_xy(u)
-            items.append((y + 0.1, ("r", x, y, moving)))
-        items.sort(key=lambda it: -it[0])
-        for _, it in items:
-            kind = it[0]
-            if kind == "f":
-                _, x, y, pose, moving = it
-                sx, sy = proj(x, y)
-                self._sprite(p, sx, sy, pl.fld_col, pose, (f // 4) % 2, small=y > 200)
-            elif kind == "u":
-                sx, sy = proj(it[1], it[2])
-                self._sprite(p, sx, sy, (30, 30, 34), "stand", cap=(30, 30, 34), pants=(60, 60, 70))
-            elif kind == "r":
-                _, x, y, moving = it
-                sx, sy = proj(x, y)
-                self._sprite(p, sx, sy, pl.bat_col, "run" if moving else "stand", (f // 3) % 2)
-            elif kind == "b":
-                _, x, y, side, swing = it
-                sx, sy = proj(x, y)
-                self._sprite(p, sx, sy, pl.bat_col)
-                bat = QColor(214, 170, 96)
-                d = 1 if side == "R" else -1
-                if swing:
-                    p.fillRect(int(sx) + (1 if d > 0 else -6), int(sy) - 6, 6, 1, bat)
-                else:
-                    p.fillRect(int(sx) - 2 * d, int(sy) - 12, 1, 5, bat)
-        # ball and shadow
-        b = pl.ball_at(f)
-        if b is not None:
-            x, y, z = b
-            gx, gy = proj(x, y)
-            bx, by = proj(x, y, z)
-            if 0 <= gy < TICK_Y and gy > HUD_H:
-                p.fillRect(int(gx), int(gy), 2, 1, QColor(20, 60, 24))
-            if HUD_H <= by < TICK_Y:
-                size = 2 if z > 40 else 1
-                p.fillRect(int(bx), int(by) - 1, size, size, QColor(*WHITE))
-        # "OUT" flashes
-        for f0, x, y, txt in pl.flashes:
-            if f0 <= f < f0 + 18 and (f // 3) % 2 == 0:
-                sx, sy = proj(x, y)
-                self.font.text(p, int(sx) - 8, int(sy) - 20, txt, RED, shadow=BLACK)
+        art.actors(self, p, pl, f, sys.modules[__name__])
 
     def _draw_fireworks(self, p, pl, f):
         for f0, cx, cy, rgb in pl.fireworks:
@@ -1154,6 +1002,8 @@ class RetroViewer(QWidget):
         st = self.state0[self.idx]
         p.fillRect(0, 0, W, HUD_H, QColor(8, 8, 16))
         p.fillRect(0, HUD_H - 1, W, 1, QColor(*AMBER))
+        art.rect(p, 0, 0, W, 1, art.RAIL)
+        art.rect(p, 181, 1, 2, HUD_H - 3, art.RAIL)
         al, hl = list(st["away_line"]), list(st["home_line"])
         n_sc = pl.scored_by(f) + (len(e.get("scored", [])) if f >= pl.length - 1 else 0)
         n_sc = min(n_sc, len(e.get("scored", [])))
@@ -1222,8 +1072,10 @@ class RetroViewer(QWidget):
     def _lights(self, p, x, y, label, n, on, rgb):
         self.font.text(p, x, y, label, WHITE)
         for k in range(n):
-            col = QColor(*rgb) if k < on else QColor(50, 50, 64)
-            p.fillRect(x + 9 + k * 8, y + 1, 6, 6, col)
+            xx = x + 9 + k * 8
+            art.rect(p, xx, y+1, 6, 6, BLACK)
+            art.rect(p, xx+1, y+2, 4, 4, rgb if k < on else DARK)
+            art.rect(p, xx+1, y+2, 2, 1, WHITE if k < on else GRAY)
 
     def _draw_ticker(self, p, pl, f):
         fnt = self.font
@@ -1231,6 +1083,7 @@ class RetroViewer(QWidget):
         st = self.state0[self.idx]
         p.fillRect(0, TICK_Y, W, H - TICK_Y, QColor(8, 8, 16))
         p.fillRect(0, TICK_Y, W, 1, QColor(*AMBER))
+        art.rect(p, 0, H-1, W, 1, art.RAIL)
         pit = pl.pitcher_pid
         if e["type"] == "pa":
             b = e.get("batter")
@@ -1265,27 +1118,7 @@ class RetroViewer(QWidget):
         fnt.text(p, 3, TICK_Y + 14, txt, AMBER)
 
     def _draw_banner(self, p, pl, f):
-        if not pl.banner:
-            return
-        f0, text, rgb, sub = pl.banner
-        if f < f0 or (not pl.hold and pl.e["type"] not in ("final",) and f > f0 + 70):
-            return
-        if pl.e["type"] == "final" or f < f0 + 70:
-            fnt = self.font
-            blink = (f // 4) % 2 == 0 and f < f0 + 24
-            col = WHITE if blink else rgb
-            scale = 2
-            w_ = fnt.width(text, scale)
-            if w_ > W - 8:
-                scale = 1
-                w_ = fnt.width(text, 1)
-            x = (W - w_) // 2
-            y = 84
-            p.fillRect(x - 6, y - 5, w_ + 12, 7 * scale + 10 + (12 if sub else 0), QColor(0, 0, 0, 170))
-            fnt.text(p, x, y, text, col, scale, shadow=BLACK)
-            if sub:
-                ws = fnt.width(sub)
-                fnt.text(p, (W - ws) // 2, y + 7 * scale + 4, sub, WHITE)
+        art.banner(self, p, pl, f, sys.modules[__name__])
 
 
 # ----------------------------------------------------------------------------- chiptune sounds
@@ -1315,7 +1148,11 @@ class Sfx:
                     if freq == "noise":
                         wv = rng.uniform(-1, 1, n) * np.linspace(1, 0, n)
                     else:
-                        wv = np.sign(np.sin(2 * np.pi * freq * t)) * np.linspace(1, 0.3, n)
+                        phase = (freq * t) % 1.0
+                        pulse = np.where(phase < 0.25, 1., -1.)
+                        triangle = 1 - 4 * np.abs(phase - 0.5)
+                        octave = np.sign(np.sin(4 * np.pi * freq * t))
+                        wv = (0.55 * pulse + 0.25 * triangle + 0.2 * octave) * np.linspace(1, 0.3, n)
                     chunks.append(wv)
                 data = (np.concatenate(chunks) * 0.25 * 32767).astype("<i2")
                 path = f"{d}/{name}.wav"
