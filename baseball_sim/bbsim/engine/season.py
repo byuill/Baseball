@@ -152,17 +152,41 @@ class Simulator:
 
     def play(self, away: str, home: str, park_id=None, day: int = 0, date: str = "", states: Optional[dict] = None,
              away_sp: Optional[int] = None, home_sp: Optional[int] = None, rest: bool = False, game_id: str = "",
-             log_pbp: Optional[bool] = None, log_bb: Optional[bool] = None, log_events: bool = False) -> dict:
+             log_pbp: Optional[bool] = None, log_bb: Optional[bool] = None, log_events: bool = False,
+             deployment: Optional[dict] = None) -> dict:
         lg, R, s, rng = self.lg, self.R, self.s, self.rng
         ta, th = lg.teams[away], lg.teams[home]
         st_a = states.get(away) if states else None
         st_h = states.get(home) if states else None
-        sp_a = pick_starter(ta, lg, R, s, st_a, day, away_sp)
-        sp_h = pick_starter(th, lg, R, s, st_h, day, home_sp)
+        if deployment is not None and s.historical_deployment:
+            from ..data.deployment import validate_deployment
+            validate_deployment(deployment, lg)
+        else:
+            deployment = None
+        sp_a = pick_starter(ta, lg, R, s, st_a, day, deployment["away"]["starter"] if deployment else away_sp)
+        sp_h = pick_starter(th, lg, R, s, st_h, day, deployment["home"]["starter"] if deployment else home_sp)
         hand_a = R.pit(sp_a).throws
         hand_h = R.pit(sp_h).throws
-        cfg_a = team_config(ta, lg, R, s, st_a, day, rng, hand_h, sp_a, rest)
-        cfg_h = team_config(th, lg, R, s, st_h, day, rng, hand_a, sp_h, rest)
+        if deployment:
+            def historical_config(side, team):
+                d = deployment[side]
+                from ..model.depth import pitcher_value
+                pool = sorted(set(d["bullpen"]), key=lambda pid: (-pitcher_value(lg.players[pid],lg.lg),pid))
+                # Respect game-specific availability, but do not force actual relief order.
+                closer = team.closer if team.closer in pool else None
+                setup = [pid for pid in team.setup if pid in pool]
+                if closer is None:
+                    closer = max(pool, key=lambda pid: lg.players[pid].pitching.get("all",{}).get("SV",0))
+                    if lg.players[closer].pitching.get("all",{}).get("SV",0) < 5:
+                        closer = None
+                if not setup:
+                    setup = [pid for pid in pool if pid != closer][:2]
+                return {"lineup": d["lineup"], "bullpen": pool, "closer": closer, "setup": setup}
+            cfg_a = historical_config("away", ta)
+            cfg_h = historical_config("home", th)
+        else:
+            cfg_a = team_config(ta, lg, R, s, st_a, day, rng, hand_h, sp_a, rest)
+            cfg_h = team_config(th, lg, R, s, st_h, day, rng, hand_a, sp_h, rest)
         if park_id is None:
             park_id = th.venue_id
         park = self.park(park_id)
@@ -313,7 +337,7 @@ def simulate_season(league: League, settings: SimSettings, seed: Optional[int] =
             break
         day = day_number(g.get("date", "")) or i
         gid = f"R{rep}-G{i + 1}"
-        res = sim.play(g["away"], g["home"], g.get("park"), day, g.get("date", ""), states, rest=True, game_id=gid)
+        res = sim.play(g["away"], g["home"], g.get("park"), day, g.get("date", ""), states, rest=True, game_id=gid, deployment=g.get("deployment"))
         games.append(summary_row(res, {"rep": rep, "game": i + 1}))
         _collect(res, bat_tot, pit_tot, team_of, fld_err, lines if keep_lines else None, rep, i + 1)
         if res["pbp"]:

@@ -48,6 +48,9 @@ class SimSettings:
     mle_weight: float = 1.0                # multiplier on the (already level-discounted) MLE playing time
 
     fg_discipline_weight: float = 0.0  # opt-in empirical K/BB shrinkage targets
+    pitcher_k_regression_scale: float = 0.65  # multiplier on pitcher K regression only
+    pitcher_hrfb_weight: float = 0.65  # blend a fly-ball conversion prior into HR talent
+    historical_exposure_calibration: bool = True  # weight calibration by historical PA/BF when available
 
     # ---- platoon ----------------------------------------------------------------
     platoon_mode: str = "observed"         # none | league | observed (regressed)
@@ -80,7 +83,9 @@ class SimSettings:
     extra_inning_runner: bool = True
     max_innings: int = 25
     steals: bool = True
-    steal_mult: float = 1.0
+    steal_mult: float = 1.07  # calibrated attempt multiplier (2026 retrospective)
+    steal_success_logit: float = -0.10  # calibrated adjustment to steal success log-odds
+    advance_aggression: float = 0.80  # discretionary extra-base advancement multiplier
     wild_pitches: bool = True
     starter_pitch_mult: float = 1.0
     starter_hook_runs: int = 6
@@ -90,6 +95,7 @@ class SimSettings:
     bullpen_fatigue: bool = True
     rest_day_prob: float = 0.04            # chance a regular sits on a given day (season sims)
     platoon_lineups: bool = True           # use the vs-LHP lineup against left-handed starters
+    historical_deployment: bool = True  # use explicit per-game historical deployment if provided
 
     # ---- logging ------------------------------------------------------------------------
     log_pbp: bool = False
@@ -157,6 +163,9 @@ SETTING_INFO = {
                    "level-adjusted, down-weighted) to each player's record."),
     "mle_weight": ("  minor-league weight", "Talent", "float", (0, 2, 0.1),
                    "Multiplier on the playing time credited to translated minor-league stats."),
+    "pitcher_k_regression_scale": ("Pitcher K regression multiplier", "Talent", "float", (0, 2, 0.05), "Smaller values retain more observed pitcher strikeout skill."),
+    "pitcher_hrfb_weight": ("Pitcher fly-ball HR prior", "Talent", "float", (0, 1, 0.05), "Blend HR/PA prior based on estimated fly-ball frequency; requires batted-ball profile."),
+    "historical_exposure_calibration": ("Exposure-weighted calibration", "Talent", "bool", None, "Use scheduled historical starting lineups, fielders and eligible pitcher BF when deployment coverage is at least 95%; otherwise retain depth-chart calibration."),
     "fg_discipline_weight": ("FanGraphs discipline prior weight", "Talent", "float", (0, 1, 0.05),
                              "Opt-in: blend fitted FanGraphs K/BB priors into existing regression targets; requires imported data."),
     "platoon_mode": ("Platoon (L/R) handling", "Platoon", "choice", ("observed", "league", "none"),
@@ -185,7 +194,10 @@ SETTING_INFO = {
     "extra_inning_runner": ("Extra-inning runner on 2nd", "Rules & manager", "bool", None, ""),
     "max_innings": ("Max innings (tie after)", "Rules & manager", "int", (9, 50, 1), ""),
     "steals": ("Stolen bases", "Rules & manager", "bool", None, ""),
-    "steal_mult": ("Steal attempt multiplier", "Rules & manager", "float", (0, 3, 0.1), ""),
+    "steal_mult": ("Steal attempt multiplier", "Rules & manager", "float", (0, 3, 0.01), ""),
+    "steal_success_logit": ("Steal success log-odds adjustment", "Rules & manager", "float", (-1, 1, 0.01), "Zero is neutral; negative values reduce success odds."),
+    "advance_aggression": ("Extra-base advancement multiplier", "Rules & manager", "float", (0, 2, 0.01), "Scales discretionary attempts on singles and doubles."),
+    "historical_deployment": ("Historical game deployment", "Rules & manager", "bool", None, "Use imported actual starting lineups and game-specific staff; retrospective only."),
     "wild_pitches": ("Wild pitches / passed balls", "Rules & manager", "bool", None, ""),
     "starter_pitch_mult": ("Starter pitch-limit multiplier", "Rules & manager", "float", (0.5, 1.5, 0.05), ""),
     "starter_hook_runs": ("Pull starter after runs allowed", "Rules & manager", "int", (2, 15, 1), ""),

@@ -172,12 +172,46 @@ class MatchupModel:
             pen = list(dict.fromkeys(p for p in ([t.closer] if t.closer else []) + list(t.bullpen)
                                      if p in lg.players and p not in t.rotation))
             staff += [(p, 0.4 / max(len(pen), 1)) for p in pen]
+        share_lhp = R.share_lhp
+        deployment_fielders = {}
+        # Static-roster simulations must be calibrated to their actual optimized
+        # lineups, not to historical PA of players the simulator may never use.
+        # When deployment is available, estimate the population from the
+        # scheduled starting lineups and the observed workloads of eligible staff.
+        if s.historical_exposure_calibration and s.historical_deployment:
+            from collections import defaultdict
+            historical = [g for g in lg.schedule if g.get("deployment")]
+            if len(historical) >= 20 and len(historical) >= .95*len(lg.schedule):
+                bat_weights = defaultdict(float)
+                staff_ids = set()
+                positions = defaultdict(lambda: defaultdict(float))
+                for g in lg.schedule:
+                    for side in ("away","home"):
+                        d = g.get("deployment",{}).get(side)
+                        if d is None:
+                            t = lg.teams[g[side]]
+                            d = {"lineup": t.lineup_R, "starter": None,
+                                 "bullpen": list(t.rotation)+list(t.bullpen)+([t.closer] if t.closer else [])}
+                        for k,(pid,pos) in enumerate(d["lineup"]):
+                            if pid in lg.players:
+                                bat_weights[pid] += 1-.024*k
+                                positions[pos][pid] += 1
+                        staff_ids.update(d["bullpen"])
+                        if d["starter"] is not None:
+                            staff_ids.add(d["starter"])
+                hist_p = [(pid,lg.players[pid].bf) for pid in sorted(staff_ids)
+                          if pid in lg.players and lg.players[pid].bf>0]
+                if len(bat_weights)>=30 and len(hist_p)>=20 and sum(w for _,w in hist_p)>=10000:
+                    slot_w, staff = dict(bat_weights), hist_p
+                    batters = list(slot_w)
+                    share_lhp = sum(w for pid,w in staff if R.pit(pid).throws=="L")/sum(w for _,w in staff)
+                    deployment_fielders = positions
         if len(batters) < 9 or not staff:
             return
         groups = []
         tot_bab = 0.0
         wsum = 0.0
-        for ph, share in (("L", R.share_lhp), ("R", 1 - R.share_lhp)):
+        for ph, share in (("L", share_lhp), ("R", 1 - share_lhp)):
             pits = [(R.pit(p), w) for p, w in staff if R.pit(p).throws == ph]
             if not pits:
                 continue
@@ -210,9 +244,13 @@ class MatchupModel:
         srd = 0.0
         if s.bip_model == "batted_ball":
             for pos, share in POS_BIP_SHARE.items():
-                vals = [R.fld(pid, p_)[0] for t in lg.teams.values() for pid, p_ in t.lineup_R if p_ == pos]
-                if vals:
-                    srd += share * sum(vals) / len(vals)
+                weights = deployment_fielders.get(pos,{})
+                if weights:
+                    srd += share * sum(w*R.fld(pid,pos)[0] for pid,w in weights.items()) / sum(weights.values())
+                else:
+                    vals = [R.fld(pid, p_)[0] for t in lg.teams.values() for pid, p_ in t.lineup_R if p_ == pos]
+                    if vals:
+                        srd += share * sum(vals) / len(vals)
             srd *= s.defense_weight
         self.env_babip = min(max(R.lg_babip_all / max(tot_bab - srd, 0.1), 0.85), 1.15)
 

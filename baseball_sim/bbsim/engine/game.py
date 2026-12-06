@@ -13,7 +13,7 @@ from typing import Optional
 
 from ..model.constants import GB, LD, FB, PU
 from .matchup import MatchupModel, extra_base_probs
-from .ratings import form_levels
+from .ratings import form_levels, odds_adjust
 
 BAT_FIELDS = ("PA", "AB", "R", "H", "1B", "2B", "3B", "HR", "RBI", "BB", "HBP", "K", "SF", "GIDP",
               "SB", "CS", "ROE", "LOB")
@@ -406,7 +406,7 @@ class Game:
         if bases[0] and not bases[1]:
             r = self.R.bat(bases[0][0])
             if rnd() < r.sb_att / STEAL_PA * self.s.steal_mult * ctx:
-                succ = min(max(r.sb_succ + c_adj, 0.35), 0.97)
+                succ = min(max(odds_adjust(r.sb_succ + c_adj, self.s.steal_success_logit), 0.35), 0.97)
                 runner = bases[0]
                 bases[0] = None
                 if rnd() < succ:
@@ -422,7 +422,7 @@ class Game:
         elif bases[1] and not bases[2] and outs < 2:
             r = self.R.bat(bases[1][0])
             if rnd() < r.sb_att / STEAL_PA * 0.12 * self.s.steal_mult * ctx:
-                succ = min(max(r.sb_succ + c_adj - 0.03, 0.35), 0.97)
+                succ = min(max(odds_adjust(r.sb_succ + c_adj - 0.03, self.s.steal_success_logit), 0.35), 0.97)
                 runner = bases[1]
                 bases[1] = None
                 if rnd() < succ:
@@ -801,7 +801,7 @@ class Game:
                 p = 0.35 + (0.22 if two_out else 0.0) + 0.08 * self.speed_f(r1[0]) - 0.05 * arm
                 if of == "CF":
                     p += 0.05
-                if rnd() < p:
+                if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
                     if rnd() < max(0.02, 0.05 + 0.02 * arm):
                         extra_outs += 1
                         self.note(f"{self.name(r1[0])} thrown out at home")
@@ -820,7 +820,7 @@ class Game:
         if r2:
             p = {"LF": 0.48, "CF": 0.58, "RF": 0.52}.get(of, 0.52) + (0.25 if two_out else 0.0)
             p += 0.07 * self.speed_f(r2[0]) - 0.05 * arm
-            if rnd() < p:
+            if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
                 if rnd() < max(0.02, 0.05 + 0.025 * arm - 0.015 * self.speed_f(r2[0])):
                     extra_outs += 1
                     self.note(f"{self.name(r2[0])} thrown out at home")
@@ -833,7 +833,7 @@ class Game:
             if new3 is None and not extra_outs:
                 p = {"LF": 0.15, "CF": 0.30, "RF": 0.42}.get(of, 0.28) + (0.06 if two_out else 0.0)
                 p += 0.07 * self.speed_f(r1[0]) - 0.05 * arm
-                if rnd() < p:
+                if rnd() < min(max(p * self.s.advance_aggression, 0.0), 1.0):
                     if rnd() < max(0.01, 0.035 + 0.02 * arm):
                         extra_outs += 1
                         self.note(f"{self.name(r1[0])} thrown out at third")
