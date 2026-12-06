@@ -12,7 +12,7 @@ import random
 from typing import Optional
 
 from ..model.constants import GB, LD, FB, PU
-from .matchup import MatchupModel, XB_TABLE, XB_DIR
+from .matchup import MatchupModel, extra_base_probs
 from .ratings import form_levels
 
 BAT_FIELDS = ("PA", "AB", "R", "H", "1B", "2B", "3B", "HR", "RBI", "BB", "HBP", "K", "SF", "GIDP",
@@ -464,7 +464,11 @@ class Game:
         ev = 0 if r < cum[0] else 1 if r < cum[1] else 2 if r < cum[2] else 3 if r < cum[3] else 4
         bl = bat.bat_lines[batter]
         pl = fld.pit_lines[pid]
-        np_ = max(1, int(p.np_pa * EV_PITCH[ev] + (rnd() + rnd() + rnd() - 1.5) * 1.6 + 0.5))
+        # Matchup-weight the outcome multipliers to preserve the pitcher's overall NP/PA.
+        pitch_scale = sum(a * b for a, b in zip(mu.probs, EV_PITCH))
+        minimum = 3 if ev == 0 else 4 if ev == 1 else 1
+        np_ = max(minimum, int(p.np_pa * EV_PITCH[ev] / pitch_scale +
+                               (rnd() + rnd() + rnd() - 1.5) * 1.6 + 0.5))
         pl["NP"] += np_
         fld.outing_np += np_
         pl["BF"] += 1
@@ -575,9 +579,7 @@ class Game:
                 nb = 1
                 of = pos
             else:
-                x2, x3 = XB_TABLE[t][int(hard)]
-                p2 = min(x2 * XB_DIR[d][0] * mu.m2, 0.9)
-                p3 = min(x3 * XB_DIR[d][1] * mu.m3, 0.5)
+                p2, p3 = extra_base_probs(t, d, int(hard), mu.m2, mu.m3)
                 r = rnd()
                 nb = 3 if r < p3 else (2 if r < p3 + p2 else 1)
             arm_of = self.R.fld(fld.def_at.get(of), of)[2] if (s.arm_effects and of in ("LF", "CF", "RF")) else 0.0

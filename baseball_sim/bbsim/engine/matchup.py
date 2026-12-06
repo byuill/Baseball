@@ -66,6 +66,44 @@ def _combine_np(B, P, l, method, w):
     return C / C.sum(-1, keepdims=True)
 
 
+def calibrate_pa(groups, target, max_iter=30, tolerance=1e-8):
+    """Fit four bounded multinomial odds multipliers to weighted matchup rates.
+
+    The fifth (BIP) multiplier is fixed at one for identifiability. Recompute
+    the normalizer for every pairing on every iteration.
+    """
+    import numpy as np
+    target = np.asarray(target, dtype=float)
+    weights = sum(float(w.sum()) for _, w in groups)
+    if weights <= 0:
+        return [1.0] * 4
+    factors = np.ones(5)
+    for _ in range(max_iter):
+        rates = np.zeros(5)
+        for probs, w in groups:
+            adjusted = probs * factors
+            adjusted /= adjusted.sum(axis=-1, keepdims=True)
+            rates += np.einsum("ijk,ij->k", adjusted, w)
+        rates /= weights
+        if np.max(np.abs(rates - target)) < tolerance:
+            break
+        # Update relative to BIP, preserving the original safety bounds.
+        ratio = target / np.maximum(rates, 1e-12)
+        factors[:4] = np.clip(factors[:4] * ratio[:4] / max(ratio[4], 1e-12), .7, 1.3)
+    return factors[:4].tolist()
+
+
+def extra_base_probs(t, d, hard, m2, m3):
+    """Conditional 2B/3B probabilities for a non-infield hit."""
+    x2, x3 = XB_TABLE[t][hard]
+    p2 = min(max(x2 * XB_DIR[d][0] * m2, 0.0), 0.9)
+    p3 = min(max(x3 * XB_DIR[d][1] * m3, 0.0), 0.5)
+    total = p2 + p3
+    if total > 1:
+        p2, p3 = p2 / total, p3 / total
+    return p2, p3
+
+
 def _cum(v):
     out, s = [], 0.0
     for x in v:
@@ -131,11 +169,12 @@ class MatchupModel:
         staff = []
         for t in lg.teams.values():
             staff += [(p, 0.6 / max(len(t.rotation), 1)) for p in t.rotation if p in lg.players]
-            pen = [p for p in ([t.closer] if t.closer else []) + list(t.bullpen) if p in lg.players]
+            pen = list(dict.fromkeys(p for p in ([t.closer] if t.closer else []) + list(t.bullpen)
+                                     if p in lg.players and p not in t.rotation))
             staff += [(p, 0.4 / max(len(pen), 1)) for p in pen]
         if len(batters) < 9 or not staff:
             return
-        tot = np.zeros(5)
+        groups = []
         tot_bab = 0.0
         wsum = 0.0
         for ph, share in (("L", R.share_lhp), ("R", 1 - R.share_lhp)):
@@ -155,7 +194,7 @@ class MatchupModel:
                 l = np.array(R.lg_pa[(bh, ph)])
                 C = _combine_np(B, P, l, s.pa_method, s.pa_batter_weight)  # nb x np x 5
                 frac = share * bw_.sum() / sum(slot_w.values())
-                tot += frac * np.einsum("ijk,j,i->k", C, pw, bw_) / bw_.sum()
+                groups.append((C, frac * np.outer(bw_ / bw_.sum(), pw)))
                 bb = np.array([b.babip[ph] for b in bs])[:, None]
                 pb = np.array([p.babip[bh] for p, _ in pits])[None, :]
                 lb = R.lg_babip[(bh, ph)]
@@ -165,10 +204,8 @@ class MatchupModel:
                 wsum += frac
         if wsum <= 0:
             return
-        tot /= wsum
         tot_bab /= wsum
-        l = R.lg_pa_all
-        self.env = [min(max(l[i] / max(tot[i], 1e-6), 0.7), 1.3) for i in range(4)]
+        self.env = calibrate_pa(groups, R.lg_pa_all)
         # average defensive quality of the regulars lowers/raises league BABIP
         srd = 0.0
         if s.bip_model == "batted_ball":
@@ -209,9 +246,10 @@ class MatchupModel:
                     h = min(max(h, 0.003), 0.95)
                     w = pt * pd * pq
                     eb += w * h
-                    x2, x3 = XB_TABLE[t][q]
-                    ex2 += w * h * x2 * XB_DIR[d][0]
-                    ex3 += w * h * x3 * XB_DIR[d][1]
+                    p2, p3 = extra_base_probs(t, d, q, 1.0, 1.0)
+                    eligible = 0.7 if t == GB and not q else 1.0
+                    ex2 += w * h * p2 * eligible
+                    ex3 += w * h * p3 * eligible
         pr.exp_babip = eb
         pr.exp_x2 = ex2 / eb
         pr.exp_x3 = ex3 / eb
@@ -248,7 +286,7 @@ class MatchupModel:
             side = bh if s.park_by_hand else "All"
             st = s.park_strength
             for k in ("so", "bb", "hr", "bacon", "1b", "2b", "3b"):
-                pf[k] = 1.0 + st * (park.factor(k, side) / self.pf_mean.get((k, side), 1.0) - 1.0)
+                pf[k] = max(0.05, 1.0 + st * (park.factor(k, side) / self.pf_mean.get((k, side), 1.0) - 1.0))
         g = lambda k: pf.get(k, 1.0)  # noqa: E731
         h = s.home_field_adv / 2.0
         hf = (1 + h) if home else (1 - h)
@@ -300,9 +338,10 @@ class MatchupModel:
                     w = prof.types[t] * pd * pq
                     th += pd * pq * ph_
                     hit_on_bip += w * ph_
-                    a2, a3 = XB_TABLE[t][qq]
-                    x2 += w * ph_ * min(a2 * XB_DIR[d][0] * mu.m2, 0.9)
-                    x3 += w * ph_ * min(a3 * XB_DIR[d][1] * mu.m3, 0.5)
+                    p2, p3 = extra_base_probs(t, d, qq, mu.m2, mu.m3)
+                    eligible = 0.7 if t == GB and not qq else 1.0
+                    x2 += w * ph_ * p2 * eligible
+                    x3 += w * ph_ * p3 * eligible
             by_type.append(th)
         hits_bip = bip * hit_on_bip
         d2, d3 = bip * x2, bip * x3

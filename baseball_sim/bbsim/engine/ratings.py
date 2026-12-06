@@ -18,6 +18,7 @@ from typing import Optional
 from ..model.constants import (REG_BAT, REG_PIT, REG_ERR_CH, OUT_OF_POS_PENALTY, DEFAULT_LEAGUE)
 from ..model.league import League
 from ..data.projections import projected_rates_bat, projected_rates_pit
+from ..data.fangraphs_advanced import discipline_prior
 from ..model.player import Player
 from .settings import SimSettings
 
@@ -216,6 +217,7 @@ class Ratings:
         overall = {}
         for i, e in enumerate(STAT4):
             prior = self._prior(lgh[i], REPL_BAT[e], n)
+            prior = discipline_prior(p, "bat", e, prior, adj.get(e, 1.0), s.fg_discipline_weight)
             overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, REG_BAT[e])
         bip = c.get("AB", 0) - c.get("K", 0) - c.get("HR", 0) + c.get("SF", 0)
         hits = c.get("H", 0) - c.get("HR", 0)
@@ -324,6 +326,7 @@ class Ratings:
         overall = {}
         for i, e in enumerate(STAT4):
             prior = self._prior(lgp[i], REPL_PIT[e], n)
+            prior = discipline_prior(p, "pit", e, prior, adj.get(e, 1.0), s.fg_discipline_weight)
             overall[e] = self._shrink(c.get(e, 0) / adj.get(e, 1.0), n, prior, REG_PIT[e])
         bip = c.get("AB", 0) - c.get("K", 0) - c.get("HR", 0) + c.get("SF", 0)
         hits = c.get("H", 0) - c.get("HR", 0)
@@ -353,6 +356,13 @@ class Ratings:
             bab = babip
             if s.platoon_mode in ("league", "observed"):
                 bab = babip * self.lg_babip[(bh, r.throws)] / max(self.lg_ph_babip[r.throws], 1e-6)
+                if s.platoon_mode == "observed" and ns > 0:
+                    sb = split.get("AB", 0) - split.get("K", 0) - split.get("HR", 0) + split.get("SF", 0)
+                    sh = split.get("H", 0) - split.get("HR", 0)
+                    if sb > 0 and 0 <= sh <= sb:
+                        # Pitcher BABIP is particularly noisy; use stronger regression.
+                        k = max(s.platoon_reg_pa, REG_PIT["BABIP"] * s.regression_scale) * 0.7
+                        bab = (sh / adj.get("BABIP", 1.0) + k * bab) / (sb + k)
             tot = sum(vec)
             if tot > 0.8:
                 vec = [v * 0.8 / tot for v in vec]
