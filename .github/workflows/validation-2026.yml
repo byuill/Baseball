@@ -1,16 +1,21 @@
 name: 2026 season validation
 on:
   push:
-    branches: [analysis/2026-season-validation]
+    branches: [analysis/2026-season-validation, feature/validation-driven-improvements]
 permissions:
   contents: read
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        deployment: ['0', '1']
     env:
       PYTHONUNBUFFERED: '1'
       VALIDATION_REPS: '10'
+      VALIDATION_DEPLOYMENT: ${{ matrix.deployment }}
     defaults:
       run:
         working-directory: baseball_sim
@@ -24,5 +29,5 @@ jobs:
       - run: python tools/validate_2026.py
       - uses: actions/upload-artifact@v4
         with:
-          name: validation-2026
+          name: validation-2026-deployment-${{ matrix.deployment }}
           path: baseball_sim/validation_2026.json
