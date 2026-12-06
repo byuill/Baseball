@@ -1,0 +1,7 @@
+# bbsim - plate-appearance-level MLB simulator
+pandas>=2.0
+numpy>=1.24
+requests>=2.28
+PySide6>=6.5      # GUI
+matplotlib>=3.7   # charts in the GUI
+pytest>=7         # tests only
