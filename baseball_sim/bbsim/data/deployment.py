@@ -43,7 +43,9 @@ def parse_side(side):
     # Boxscore includes the listed bullpen and players who pitched. The union
     # avoids excluding relievers who entered, but is not an official active roster.
     pool = set(int(pid) for pid in side.get("bullpen", []))
-    for row in players.values():
+    pool.update(int(pid) for pid in pitchers[1:])
+    # Some historical feeds omit the bullpen list. Only then use the listed staff.
+    for row in players.values() if not side.get("bullpen") else []:
         positions = row.get("allPositions") or [row.get("position", {})]
         if any(p.get("abbreviation") == "P" for p in positions) and row.get("person", {}).get("id"):
             pool.add(int(row["person"]["id"]))
@@ -100,3 +102,29 @@ def attach_deployments(league, schedule, season, workers=8, log=print):
               "errors": dict(errors.most_common(10))}
     log(f"Historical deployment coverage: {report}")
     return report
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    from ..model.league import League
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--league", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--season", type=int, required=True)
+    parser.add_argument("--min-coverage", type=float, default=.95)
+    args = parser.parse_args()
+    if Path(args.league).resolve() == Path(args.output).resolve():
+        parser.error("choose a separate output league")
+    lg = League.load(args.league)
+    if lg.season != args.season or not lg.schedule:
+        parser.error("league must contain the requested historical schedule")
+    report = attach_deployments(lg,lg.schedule,args.season)
+    if report["matched"]/report["games"] < args.min_coverage:
+        raise RuntimeError(f"Deployment coverage below threshold: {report}")
+    lg.meta["historical_deployment"] = report
+    lg.save(args.output)
+
+
+if __name__ == "__main__":
+    main()
