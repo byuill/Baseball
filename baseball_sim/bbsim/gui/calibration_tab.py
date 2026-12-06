@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,
-    QPushButton,QLineEdit,QSpinBox,QFileDialog,QPlainTextEdit,QProgressBar)
+    QPushButton,QLineEdit,QSpinBox,QComboBox,QFileDialog,QPlainTextEdit,QProgressBar)
 from ..engine.settings import gui_defaults
 from ..engine.score_calibration import load_manifest, fit, apply_report
 from .common import Worker,error_box,info_box
@@ -22,6 +22,8 @@ class CalibrationTab(QWidget):
         self.choose.clicked.connect(self.pick);row.addWidget(self.choose);f.addRow("Historical data",row)
         self.candidates=QSpinBox();self.candidates.setRange(8,200);self.candidates.setValue(16)
         self.reps=QSpinBox();self.reps.setRange(2,50);self.reps.setValue(3)
+        self.method=QComboBox();self.method.addItems(["Bayesian (local search)","Ridge (legacy)"])
+        f.addRow("Optimizer",self.method)
         f.addRow("Candidates",self.candidates);f.addRow("Season replicates/candidate",self.reps);v.addLayout(f)
         h=QHBoxLayout()
         self.start_button=QPushButton("Train and validate");self.start_button.clicked.connect(self.start)
@@ -39,7 +41,7 @@ class CalibrationTab(QWidget):
         if p:self.manifest.setText(p)
 
     def busy(self,b):
-        for w in (self.start_button,self.choose,self.load_button,self.candidates,self.reps):w.setEnabled(not b)
+        for w in (self.start_button,self.choose,self.load_button,self.candidates,self.reps,self.method):w.setEnabled(not b)
         self.cancel_button.setEnabled(b)
         self.save_button.setEnabled(not b and self.report is not None)
         self.apply_button.setEnabled(not b and bool(self.report and self.report.get("accepted")))
@@ -50,12 +52,13 @@ class CalibrationTab(QWidget):
         if not path:
             error_box(self,"No manifest","Select historical calibration data first.");return
         candidates,reps=self.candidates.value(),self.reps.value()
+        method="bayesian" if self.method.currentIndex()==0 else "ridge"
         self.report=None;self.log.clear()
         def job(log,progress,cancelled):
             try:
                 train,valid=load_manifest(path)
                 log(f"Training years: {[s.year for s in train]}; validation years: {[s.year for s in valid]}")
-                return fit(train,valid,candidates=candidates,reps=reps,progress=progress,cancelled=cancelled)
+                return fit(train,valid,candidates=candidates,reps=reps,progress=progress,cancelled=cancelled,method=method)
             except InterruptedError:return None
         self.worker=Worker(job,self)
         self.worker.log.connect(self.log.appendPlainText)
