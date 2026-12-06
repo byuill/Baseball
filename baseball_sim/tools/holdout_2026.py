@@ -60,17 +60,24 @@ def frozen_league():
     assert len(teams)==30
     def one(t):
         d=cached_json(f"{sources.MLB}/teams/{t['id']}/roster",
-            paths.raw_dir(2025)/"rosters"/f"{t['id']}_40Man_{CUTOFF}.json",
-            {"rosterType":"40Man","date":CUTOFF,"season":2025})
+            paths.raw_dir(2025)/"rosters"/f"{t['id']}_40Man_date_{CUTOFF}.json",
+            {"rosterType":"40Man","date":CUTOFF})
         rows=d.get("roster",[])
         if not 20<=len(rows)<=55:
             raise RuntimeError(f"Invalid dated roster for {t['id']}: {len(rows)}")
         return t["id"],rows
     with ThreadPoolExecutor(max_workers=5) as ex:
         snapshot=dict(ex.map(one,teams))
+    # De-duplicate repeated rows within each club. If the historical endpoint
+    # lists one player for multiple teams, exclude that ambiguous assignment
+    # rather than use current team or any 2026 data to resolve it.
+    snapshot={tid:list({r["person"]["id"]:r for r in rows}.values()) for tid,rows in snapshot.items()}
     owner=Counter(r["person"]["id"] for rows in snapshot.values() for r in rows)
-    if max(owner.values())>1:
-        raise RuntimeError("Dated roster snapshot contains duplicate team assignments")
+    ambiguous={pid for pid,n in owner.items() if n>1}
+    if len(ambiguous)>0.05*len(owner):
+        raise RuntimeError(f"Dated roster snapshot unreliable: {len(ambiguous)} ambiguous players")
+    snapshot={tid:[r for r in rows if r["person"]["id"] not in ambiguous] for tid,rows in snapshot.items()}
+    print(f"Dated roster ambiguity exclusions: {len(ambiguous)}",flush=True)
     # 40-man snapshot only, not modern active-roster endpoint; builder selects 26
     # on training data. All other sources receive historical season arguments.
     def roster(team_id,season,roster_type="40Man",current=True,*a,**kw):
@@ -85,6 +92,7 @@ def frozen_league():
             raise RuntimeError("Roster provenance mismatch")
     assert lg.meta["stats_seasons"]==list(TRAIN)
     assert all(not p.proj and not p.fg_advanced and not p.mle_bat and not p.mle_pit for p in lg.players.values())
+    lg.meta["ambiguous_roster_ids_excluded"]=sorted(ambiguous)
     lg.meta["roster_as_of"]=CUTOFF
     lg.meta["holdout_season"]=YEAR
     return lg,snapshot
@@ -130,9 +138,8 @@ def main():
     lg.season=YEAR
     lg.name="2026 holdout from 2025-12-31 rosters and 2023–2025 stats"
     # Save and hash the exact input before running any forecast or scoring.
-    frozen=lg.to_dict()
-    digest=hashlib.sha256(json.dumps(frozen,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     lg.save("holdout_input_2026.json.gz")
+    digest=hashlib.sha256(Path("holdout_input_2026.json.gz").read_bytes()).hexdigest()
     base=SimSettings(talent_source="stats",use_minors=False,historical_deployment=False,
         historical_exposure_calibration=False,pitcher_k_regression_scale=1.,
         pitcher_hrfb_weight=0.,steal_mult=1.,steal_success_logit=0.,advance_aggression=1.)
@@ -198,7 +205,7 @@ def main():
     report={"year":YEAR,"cutoff":CUTOFF,"training":list(TRAIN),"weights":list(WEIGHTS),
         "method":"chronological-input holdout; 2026-tuned model settings; realized schedule; frozen 40-man snapshot",
         "input_sha256":digest,"reps_per_model":REPS,"seeds":SEEDS,"games_per_rep":len(act),
-        "roster_coverage":{"teams":len(snapshot),"40man_players":sum(len(v) for v in snapshot.values()),
+        "roster_coverage":{"ambiguous_excluded":len(lg.meta["ambiguous_roster_ids_excluded"]),"teams":len(snapshot),"40man_players":sum(len(v) for v in snapshot.values()),
                            "active_players":sum(len(t.roster) for t in lg.teams.values()),
                            "ratings_players":len(lg.players),"bat_profiles":sum(bool(p.bb_bat) for p in lg.players.values()),
                            "pit_profiles":sum(bool(p.bb_pit) for p in lg.players.values())},
