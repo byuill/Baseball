@@ -16,7 +16,9 @@ from ..model.depth import build_all_depth, validate_team
 
 def date(s):return dt.date.fromisoformat(s)
 
-def apply_archive(lg,manifest_path,target,cutoff):
+def apply_archive(lg,manifest_path,target,cutoff,ensemble_report=None):
+    if ensemble_report is not None and (ensemble_report.get("format")!="bbsim-ensemble-1" or int(ensemble_report["through"])>=target):
+        raise ValueError("Ensemble weights must be validated before target season")
     manifest_path=Path(manifest_path)
     m=json.loads(manifest_path.read_text())
     cutoff=date(cutoff)
@@ -65,6 +67,13 @@ def apply_archive(lg,manifest_path,target,cutoff):
         fields=BAT_FIELDS if kind=="bat" else PIT_FIELDS
         common=set.intersection(*(set(r) for r in rows))
         line={k:sum(r[k] for r in rows)/len(rows) for k in fields if k in common}
+        if ensemble_report is not None:
+            from .ensemble import blend_lines
+            inputs={item["system"]:r for item,r in group}
+            prov=p.proj.get("provenance",{}).get(kind,{})
+            if p.proj.get(kind) and prov.get("target")==target and prov.get("through",target)<target:
+                inputs["historical_forecast"]=p.proj[kind]
+            line=blend_lines(inputs,kind,ensemble_report)
         p.proj[kind]=line
         p.proj["system"]="preseason_ensemble"
         p.proj["team"]=work.team_of(pid) or p.orig_team or ""
@@ -119,12 +128,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--league",required=True);p.add_argument("--output",required=True)
     p.add_argument("--target",type=int,required=True);p.add_argument("--cutoff",required=True)
-    p.add_argument("--manifest");p.add_argument("--moves")
+    p.add_argument("--manifest");p.add_argument("--moves");p.add_argument("--ensemble-report")
     a=p.parse_args()
     if not (a.manifest or a.moves):p.error("provide --manifest and/or --moves")
     if Path(a.league).resolve()==Path(a.output).resolve():p.error("choose a new output")
     lg=League.load(a.league)
     if a.moves:lg=apply_known_moves(lg,a.moves,a.cutoff)
-    if a.manifest:lg,report=apply_archive(lg,a.manifest,a.target,a.cutoff);print(json.dumps(report,indent=2))
+    if a.manifest:lg,report=apply_archive(lg,a.manifest,a.target,a.cutoff,json.loads(Path(a.ensemble_report).read_text()) if a.ensemble_report else None);print(json.dumps(report,indent=2))
     lg.save(a.output)
 if __name__=="__main__":main()
