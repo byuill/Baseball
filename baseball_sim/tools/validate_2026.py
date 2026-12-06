@@ -53,6 +53,7 @@ def metrics(b, p, games, game_rows):
 def main():
     year=2026
     reps=int(os.getenv("VALIDATION_REPS","10"))
+    use_deployment=os.getenv("VALIDATION_DEPLOYMENT","0")=="1"
     # Prefetch independent historical rosters with bounded concurrency; the
     # ordinary builder reads the same cache. No retries beyond existing client.
     teams=sources.teams(year)
@@ -83,6 +84,12 @@ def main():
     if len(schedule)!=len(observed) or not 2400<=len(schedule)<=2435:
         raise RuntimeError(f"Incomplete final schedule {len(schedule)}/{len(observed)}")
     if len({g["pk"] for g in schedule})!=len(schedule): raise RuntimeError("Duplicate games")
+    deployment_report=None
+    if use_deployment:
+        from bbsim.data.deployment import attach_deployments
+        deployment_report=attach_deployments(lg,schedule,year,workers=12)
+        if deployment_report["matched"]/len(schedule)<.95:
+            raise RuntimeError(f"Incomplete historical deployment: {deployment_report}")
     # Standard schedule payload may not include innings. Don't impute observed value.
     obs_games=list(observed.values())
     have_innings=all(g["innings"] is not None for g in obs_games)
@@ -96,7 +103,7 @@ def main():
     obs=metrics(actual_b,actual_p,len(schedule),obs_games)
     if not have_innings: obs["extra-inning game %"]=None
     actual_st=standings_from_games(obs_games,lg)
-    s=SimSettings(talent_source="stats")
+    s=SimSettings(talent_source="stats", historical_deployment=use_deployment)
     all_metrics=[]; team_samples=defaultdict(list); bat_samples=defaultdict(lambda:defaultdict(float)); pit_samples=defaultdict(lambda:defaultdict(float))
     for i in range(reps):
         r=simulate_season(lg,s,seed=202600+i,schedule=schedule)
@@ -141,7 +148,8 @@ def main():
             x=np.array([a[key]/a[nkey] for a,b in pairs]); y=np.array([b[key]/b[nkey] for a,b in pairs]); w=np.array([a[nkey] for a,b in pairs])
             results[key+"%"]={"RMSE":float(np.sqrt(np.average((y-x)**2,weights=w))),"bias":float(np.average(y-x,weights=w)),"r":float(np.corrcoef(x,y)[0,1])}
         players[label]={"eligible":len(eligible),"matched":len(pairs),"rates":results}
-    report={"year":year,"method":"in-sample retrospective, fixed historical rosters, no projections/MLEs or FanGraphs advanced CSV",
+    report={"year":year,"method":"in-sample retrospective; "+("game-specific starting lineups/staff" if use_deployment else "fixed historical rosters")+"; no projections/MLEs or FanGraphs advanced CSV",
+        "deployment":deployment_report, "settings":s.to_dict(),
         "games_per_rep":len(schedule),"reps":reps,"seeds":[202600,202600+reps-1],
         "source":"MLB Stats API final regular-season scores and player totals; Baseball Savant profiles when available",
         "coverage":{"players":len(lg.players),"bat_profiles":sum(bool(p.bb_bat) for p in lg.players.values()),"pit_profiles":sum(bool(p.bb_pit) for p in lg.players.values())},
